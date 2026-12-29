@@ -46,9 +46,9 @@ const Navbar = ({ onMenuClick, isMenuOpen }) => {
   }, [location, checkAuth]);
 
   return (
-    <nav className="w-full bg-white border-b border-slate-200 px-4 md:px-6 py-3 flex items-center justify-between shadow-xs">
+    <nav className="w-full bg-white border-b border-slate-200 px-3 sm:px-4 md:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2 shadow-xs">
       {/* LEFT: Menu Icon & App Title */}
-      <div className="flex items-center gap-3 md:gap-4">
+      <div className="flex items-center gap-2 sm:gap-3 md:gap-4 min-w-0">
         {/* Toggle Menu Icon with smooth animated hamburger morph */}
         <button
           onClick={onMenuClick}
@@ -77,18 +77,18 @@ const Navbar = ({ onMenuClick, isMenuOpen }) => {
         </button>
 
         {/* App Title */}
-        <Link to="/dashboard" className="flex flex-col select-none">
-          <span className="text-base md:text-lg font-bold text-black tracking-tight leading-tight">
+        <Link to="/dashboard" className="flex flex-col select-none min-w-0">
+          <span className="text-sm sm:text-base md:text-lg font-bold text-black tracking-tight leading-tight truncate">
             BALAJI RENEW INFRATECH LLP
           </span>
-          <span className="text-xs md:text-sm font-semibold text-slate-600 leading-tight">
+          <span className="text-[11px] sm:text-xs md:text-sm font-semibold text-slate-600 leading-tight truncate">
             Payroll Console
           </span>
         </Link>
       </div>
 
       {/* RIGHT: Profile & Sign Out */}
-      <div className="flex items-center gap-3 md:gap-4">
+      <div className="flex items-center gap-1.5 sm:gap-3 md:gap-4 shrink-0">
         {isAuthenticated ? (
           <>
             <Link
@@ -101,11 +101,11 @@ const Navbar = ({ onMenuClick, isMenuOpen }) => {
 
             <button
               onClick={handleLogout}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-white text-black ring-1 ring-inset ring-slate-300 hover:bg-slate-50 font-medium text-sm transition-colors"
+              className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-md bg-white text-black ring-1 ring-inset ring-slate-300 hover:bg-slate-50 font-medium text-xs sm:text-sm transition-colors cursor-pointer"
               title="Sign out"
             >
-              <LogOut className="w-4 h-4 text-slate-700" />
-              <span>Sign out</span>
+              <LogOut className="w-4 h-4 text-slate-700 shrink-0" />
+              <span className="hidden sm:inline">Sign out</span>
             </button>
           </>
         ) : (

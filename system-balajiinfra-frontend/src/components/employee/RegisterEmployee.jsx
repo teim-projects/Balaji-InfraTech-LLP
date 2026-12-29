@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { Upload, ArrowLeft, User, CreditCard, Briefcase, Calculator, Pencil, Trash2, Image as ImageIcon, FileText } from "lucide-react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import { Upload, ArrowLeft, User, CreditCard, Briefcase, Calculator, Pencil, Trash2, Image as ImageIcon, FileText, Lock, Unlock, AlertTriangle } from "lucide-react";
 import Swal from "sweetalert2";
 import ImageCropModal from "./ImageCropModal";
 
@@ -126,6 +126,17 @@ export default function RegisterEmployee({
   const [experienceFileName, setExperienceFileName] = useState("");
   const [experiencePreview, setExperiencePreview] = useState(null);
 
+  // Company-isolated Salary Categories & Statutory Calculation state
+  const [companyCategories, setCompanyCategories] = useState([]);
+  const [loadingCategories, setLoadingCategories] = useState(false);
+  const [configWarning, setConfigWarning] = useState("");
+  const [enabledComponentCodes, setEnabledComponentCodes] = useState(null);
+  const [customComponentDefs, setCustomComponentDefs] = useState([]);
+  const [statutoryEstimates, setStatutoryEstimates] = useState(null);
+  const [overrideMode, setOverrideMode] = useState(Boolean(initialData?.salary_override_reason));
+  const [salaryOverrides, setSalaryOverrides] = useState({});
+  const calcRequestSeqRef = useRef(0);
+
   useEffect(() => {
     if (initialData?.photo) {
       const photoUrl = typeof initialData.photo === "string" ? initialData.photo : "";
@@ -163,8 +174,8 @@ export default function RegisterEmployee({
 
     if (initialData) {
       let first = initialData.first_name || "",
-          middle = initialData.middle_name || "",
-          last = initialData.last_name || "";
+        middle = initialData.middle_name || "",
+        last = initialData.last_name || "";
       if (initialData.name && (!first && !last)) {
         const parts = initialData.name.split(" ").filter(Boolean);
         if (parts.length === 1) {
@@ -228,6 +239,8 @@ export default function RegisterEmployee({
       setFormData(prev => ({
         ...prev,
         balaji_emp_code: initialData?.balaji_emp_code ?? prev.balaji_emp_code ?? "",
+        hrms_id: initialData?.hrms_id ?? prev.hrms_id ?? "",
+        has_hrms_id: Boolean(initialData?.hrms_id && String(initialData.hrms_id).trim() !== ""),
         salutation: initialData?.salutation ?? prev.salutation ?? "Mr.",
         first_name: first || prev.first_name || "",
         middle_name: middle || (initialData?.father_or_husband_name || prev.middle_name || ""),
@@ -239,6 +252,7 @@ export default function RegisterEmployee({
         designation: initialData?.designation ?? prev.designation ?? "",
         department: initialData?.department ?? prev.department ?? "",
         category: initialData?.category ?? prev.category ?? "Skilled",
+        company: initialData?.company ?? prev.company ?? "",
         account_no: initialData?.account_no ?? prev.account_no ?? "",
         uan_no: initialData?.uan_no ?? prev.uan_no ?? "",
         mobile_no: initialData?.mobile_no ?? prev.mobile_no ?? "",
@@ -289,6 +303,8 @@ export default function RegisterEmployee({
 
   const [formData, setFormData] = useState({
     balaji_emp_code: initialData?.balaji_emp_code || "",
+    hrms_id: initialData?.hrms_id || "",
+    has_hrms_id: Boolean(initialData?.hrms_id && String(initialData.hrms_id).trim() !== ""),
     salutation: initialData?.salutation || "Mr.",
     first_name: "",
     middle_name: "",
@@ -300,6 +316,7 @@ export default function RegisterEmployee({
     designation: initialData?.designation || "",
     department: initialData?.department || "",
     category: initialData?.category || "Skilled",
+    company: initialData?.company || "",
     account_no: initialData?.account_no || "",
     uan_no: initialData?.uan_no || "",
     mobile_no: initialData?.mobile_no || "",
@@ -448,7 +465,133 @@ export default function RegisterEmployee({
     per_day_ctc: initialData?.per_day_ctc ? String(initialData.per_day_ctc) : (isUnregInitial ? "894.74" : "0.00"),
     site_allowance_paid_rate: initialData?.site_allowance_paid_rate ? String(initialData.site_allowance_paid_rate) : (isUnregInitial ? "75.47" : "0.00"),
     site_allowance_billing_rate: initialData?.site_allowance_billing_rate ? String(initialData.site_allowance_billing_rate) : (isUnregInitial ? "83.38" : "0.00"),
+    salary_category: initialData?.salary_category || "",
+    salary_override_reason: initialData?.salary_override_reason || "",
+    custom_salary_components: initialData?.custom_salary_components || {},
   });
+
+  const apiRoot = baseApi.replace(/\/$/, "");
+
+  const applyCalculatedPreview = useCallback(
+    async (companyIdVal, categoryIdVal, categoryNameVal, manualInputs = {}, overridesObj = {}) => {
+      if (!companyIdVal || (!categoryIdVal && !categoryNameVal)) return;
+      const seq = ++calcRequestSeqRef.current;
+      try {
+        const res = await fetch(`${apiRoot}/payroll/employee-salary-structures/calculate-preview/`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            company: Number(companyIdVal),
+            category_id: categoryIdVal ? Number(categoryIdVal) : null,
+            category_name: categoryNameVal || "",
+            manual_inputs: manualInputs,
+            overrides: overridesObj,
+          }),
+        });
+        if (seq !== calcRequestSeqRef.current) return; // Ignore stale response
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data.configured) {
+          setConfigWarning(data.warning || "No salary configuration found for the selected category.");
+          setStatutoryEstimates(null);
+          return;
+        }
+        setConfigWarning("");
+        const comps = data.components || {};
+        const stat = data.statutory || {};
+        setEnabledComponentCodes(new Set(Object.keys(comps)));
+        const customList = Object.values(comps).filter((c) => c.is_custom);
+        setCustomComponentDefs(customList);
+        setStatutoryEstimates({
+          statutory: stat,
+          total_employee_statutory: data.total_employee_statutory,
+          total_employer_statutory: data.total_employer_statutory,
+          net_nominal_salary: data.net_nominal_salary,
+          config_version: data.config_version,
+        });
+
+        const customMap = {};
+        customList.forEach((c) => {
+          customMap[c.code] = c.amount;
+        });
+
+        setFormData((prev) => ({
+          ...prev,
+          salary_category: data.category?.id || prev.salary_category,
+          category: data.category?.name || prev.category,
+          calculation_days: data.calculation_days ?? prev.calculation_days ?? 27,
+          basic: comps.basic ? Number(comps.basic.amount).toFixed(2) : "0.00",
+          hra: comps.hra ? Number(comps.hra.amount).toFixed(2) : "0.00",
+          cca_site_allowance: comps.cca_site_allowance ? Number(comps.cca_site_allowance.amount).toFixed(2) : "0.00",
+          attendance_bonus: comps.attendance_bonus ? Number(comps.attendance_bonus.amount).toFixed(2) : (prev.attendance_bonus || "0.00"),
+          bonus: comps.bonus ? Number(comps.bonus.amount).toFixed(2) : "0.00",
+          leave_encashment: comps.leave_encashment ? Number(comps.leave_encashment.amount).toFixed(2) : "0.00",
+          transport: comps.transport ? Number(comps.transport.amount).toFixed(2) : "0.00",
+          uniform_shoes: comps.uniform_shoes ? Number(comps.uniform_shoes.amount).toFixed(2) : "0.00",
+          gross_salary: Number(data.gross_salary || 0).toFixed(2),
+          pf_13: stat.employer_pf ? Number(stat.employer_pf.amount).toFixed(2) : prev.pf_13,
+          esic_3_25: stat.employer_esic ? Number(stat.employer_esic.amount).toFixed(2) : prev.esic_3_25,
+          ctc: Number(data.ctc || 0).toFixed(2),
+          per_day_ctc: Number(data.per_day_ctc || 0).toFixed(2),
+          custom_salary_components: customMap,
+        }));
+      } catch (err) {
+        console.error("Failed to calculate salary preview:", err);
+      }
+    },
+    [apiRoot, token]
+  );
+
+  useEffect(() => {
+    const compId = formData.company;
+    if (!compId) {
+      setCompanyCategories([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingCategories(true);
+    fetch(`${apiRoot}/payroll/salary-categories/?company=${compId}&is_active=true`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (cancelled) return;
+        const list = Array.isArray(data) ? data : data.results || [];
+        setCompanyCategories(list);
+        if (list.length === 0) {
+          setConfigWarning(
+            "No active salary categories configured for this company under Employee Statutory. Configure categories or enter values manually."
+          );
+        } else {
+          setConfigWarning("");
+          // For new employee registration, auto-select first active category if current category isn't in list
+          if (!initialData?.id) {
+            const matched =
+              list.find((c) => c.id === Number(formData.salary_category)) ||
+              list.find((c) => c.name.toLowerCase() === String(formData.category || "").toLowerCase()) ||
+              list[0];
+            if (matched) {
+              applyCalculatedPreview(compId, matched.id, matched.name, {
+                attendance_bonus: Number(formData.attendance_bonus || 0),
+              });
+            }
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCompanyCategories([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCategories(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formData.company]);
 
   const formatIfscCode = (inputVal) => {
     if (!inputVal) return "";
@@ -482,6 +625,22 @@ export default function RegisterEmployee({
       finalValue = value.toUpperCase();
     }
 
+    if (name === "has_hrms_id") {
+      setFormData((prev) => ({
+        ...prev,
+        has_hrms_id: checked,
+        hrms_id: checked ? prev.hrms_id : "",
+      }));
+      if (!checked) {
+        setErrors((prev) => {
+          const next = { ...prev };
+          delete next.hrms_id;
+          return next;
+        });
+      }
+      return;
+    }
+
     if (name === "is_permanent_same_as_current") {
       if (checked) {
         setFormData((prev) => ({
@@ -500,6 +659,35 @@ export default function RegisterEmployee({
     }
 
     if (name === "category") {
+      // Clear stale values & overrides immediately before applying new category config
+      setSalaryOverrides({});
+      const selectedCat = companyCategories.find(
+        (c) => String(c.id) === String(finalValue) || c.name === finalValue
+      );
+      if (selectedCat && formData.company) {
+        setFormData((prev) => ({
+          ...prev,
+          category: selectedCat.name,
+          salary_category: selectedCat.id,
+          basic: "",
+          hra: "",
+          cca_site_allowance: "0.00",
+          bonus: "",
+          leave_encashment: "",
+          gross_salary: "",
+          pf_13: "",
+          ctc: "",
+        }));
+        applyCalculatedPreview(
+          formData.company,
+          selectedCat.id,
+          selectedCat.name,
+          { attendance_bonus: Number(selectedCat.attendance_bonus_default || 0) },
+          {}
+        );
+        return;
+      }
+
       const preset = getPresetForCategory(finalValue);
       setFormData((prev) => {
         const nextState = { ...prev, category: finalValue };
@@ -556,6 +744,39 @@ export default function RegisterEmployee({
     }
 
     if (["basic", "hra", "cca_site_allowance", "attendance_bonus", "bonus", "leave_encashment", "transport", "pf_13", "uniform_shoes", "ctc"].includes(name)) {
+      if (formData.company && formData.salary_category && companyCategories.length > 0) {
+        if (name === "attendance_bonus") {
+          setFormData((prev) => ({ ...prev, attendance_bonus: finalValue }));
+          applyCalculatedPreview(
+            formData.company,
+            formData.salary_category,
+            formData.category,
+            {
+              attendance_bonus: Number(finalValue || 0),
+              calculation_days: Number(formData.calculation_days || 27),
+            },
+            salaryOverrides
+          );
+          return;
+        }
+        if (overrideMode) {
+          const nextOverrides = { ...salaryOverrides, [name === "pf_13" ? "employer_pf" : name]: Number(finalValue || 0) };
+          setSalaryOverrides(nextOverrides);
+          setFormData((prev) => ({ ...prev, [name]: finalValue }));
+          applyCalculatedPreview(
+            formData.company,
+            formData.salary_category,
+            formData.category,
+            {
+              attendance_bonus: Number(formData.attendance_bonus || 0),
+              calculation_days: Number(formData.calculation_days || 27),
+            },
+            nextOverrides
+          );
+          return;
+        }
+      }
+
       setFormData((prev) => {
         let newBasic = prev.basic;
         let newHra = prev.hra;
@@ -717,6 +938,11 @@ export default function RegisterEmployee({
       errorMessages.push("Please fill in all mandatory fields.");
     }
 
+    if (formData.has_hrms_id && (!formData.hrms_id || String(formData.hrms_id).trim() === "")) {
+      newErrors.hrms_id = true;
+      errorMessages.push("HRMS ID is compulsory when HRMS ID checkbox is checked.");
+    }
+
     if (formData.mobile_no && formData.mobile_no.trim() !== "" && formData.mobile_no.length < 10) {
       newErrors.mobile_no = true;
       errorMessages.push("Mobile number must be exactly 10 digits.");
@@ -767,11 +993,23 @@ export default function RegisterEmployee({
 
       const payload = new FormData();
       Object.keys(formData).forEach((key) => {
-        if (["first_name", "middle_name", "last_name"].includes(key)) return;
+        if (["first_name", "middle_name", "last_name", "has_hrms_id"].includes(key)) return;
+        if ((key === "company" || key === "salary_category") && !formData[key]) return;
+        if (key === "custom_salary_components") {
+          payload.append("custom_salary_components", JSON.stringify(formData.custom_salary_components || {}));
+          return;
+        }
+        if (key === "hrms_id") {
+          payload.append("hrms_id", formData.has_hrms_id ? (formData.hrms_id || "").trim() : "");
+          return;
+        }
         if (formData[key] !== null && formData[key] !== undefined) {
           payload.append(key, formData[key]);
         }
       });
+      if (Object.keys(salaryOverrides).length > 0) {
+        payload.append("salary_overrides", JSON.stringify(salaryOverrides));
+      }
 
       const fullName = [formData.first_name, formData.middle_name, formData.last_name]
         .filter(Boolean)
@@ -939,17 +1177,44 @@ export default function RegisterEmployee({
             {/* Right Column: Form Fields Grid */}
             <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  EMP-code
-                </label>
-                <input
-                  type="text"
-                  name="balaji_emp_code"
-                  value={formData.balaji_emp_code}
-                  onChange={handleChange}
-                  placeholder="e.g. B001 (Leave blank to auto-generate)"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-sky-500 outline-none"
-                />
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    EMP-code
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      name="has_hrms_id"
+                      checked={Boolean(formData.has_hrms_id)}
+                      onChange={handleChange}
+                      className="w-3.5 h-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500 cursor-pointer"
+                    />
+                    <span>HRMS ID</span>
+                  </label>
+                </div>
+                <div className={`grid gap-2 ${formData.has_hrms_id ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"}`}>
+                  <input
+                    type="text"
+                    name="balaji_emp_code"
+                    value={formData.balaji_emp_code}
+                    onChange={handleChange}
+                    placeholder="e.g. B001 (Leave blank to auto-generate)"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-sky-500 outline-none"
+                  />
+                  {formData.has_hrms_id && (
+                    <input
+                      type="text"
+                      name="hrms_id"
+                      value={formData.hrms_id}
+                      onChange={handleChange}
+                      placeholder="Enter HRMS ID *"
+                      className={`w-full px-3 py-2 border rounded-md text-sm outline-none transition-colors ${errors.hrms_id
+                        ? "border-red-500 focus:ring-2 focus:ring-red-500 bg-red-50"
+                        : "border-slate-300 focus:ring-2 focus:ring-sky-500"
+                        }`}
+                    />
+                  )}
+                </div>
               </div>
 
               <div>
@@ -1551,23 +1816,42 @@ export default function RegisterEmployee({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Category
+                Category {loadingCategories && <span className="text-[10px] text-blue-600">(Loading...)</span>}
               </label>
               <select
                 name="category"
-                value={formData.category}
+                value={formData.salary_category ? String(formData.salary_category) : formData.category}
                 onChange={handleChange}
                 className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-sky-500 outline-none bg-white"
               >
-                <option value="Skilled">ITI's (Skilled)</option>
-                <option value="Semi-Skilled">12th (Semi-Skilled)</option>
-                <option value="Unskilled">Un-Skilled</option>
-                <option value="Diploma (Skilled-1)">Diploma (Skilled-1)</option>
-                <option value="Shift Supervisors (Skilled)">Shift Supervisors (Skilled)</option>
-                <option value="Hydra Driver (Skilled)">Hydra Driver (Skilled)</option>
-                <option value="Welder">Welder</option>
-                <option value="Executive">Executive</option>
-                <option value="Managerial">Managerial</option>
+                {companyCategories.length > 0 ? (
+                  <>
+                    <option value="">-- Select Category --</option>
+                    {companyCategories.map((cat) => (
+                      <option key={cat.id} value={String(cat.id)}>
+                        {cat.name}
+                      </option>
+                    ))}
+                    {formData.category &&
+                      !companyCategories.some(
+                        (c) => String(c.id) === String(formData.salary_category) || c.name === formData.category
+                      ) && (
+                        <option value={formData.category}>{formData.category} (Legacy / Inactive)</option>
+                      )}
+                  </>
+                ) : (
+                  <>
+                    <option value="Skilled">ITI's (Skilled)</option>
+                    <option value="Semi-Skilled">12th (Semi-Skilled)</option>
+                    <option value="Unskilled">Un-Skilled</option>
+                    <option value="Diploma (Skilled-1)">Diploma (Skilled-1)</option>
+                    <option value="Shift Supervisors (Skilled)">Shift Supervisors (Skilled)</option>
+                    <option value="Hydra Driver (Skilled)">Hydra Driver (Skilled)</option>
+                    <option value="Welder">Welder</option>
+                    <option value="Executive">Executive</option>
+                    <option value="Managerial">Managerial</option>
+                  </>
+                )}
               </select>
             </div>
 
@@ -1588,12 +1872,52 @@ export default function RegisterEmployee({
 
         {/* Section 4: Salary Structure & Allowances */}
         <div className="bg-white rounded-xl p-6 shadow-xs border border-slate-200 space-y-6">
-          <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
-            <Calculator className="w-5 h-5 text-emerald-600" />
-            <h2 className="text-lg font-bold text-slate-900">Salary & Allowances</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+            <div className="flex items-center gap-2">
+              <Calculator className="w-5 h-5 text-emerald-600" />
+              <h2 className="text-lg font-bold text-slate-900">Salary & Allowances</h2>
+            </div>
+            {companyCategories.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setOverrideMode((p) => !p)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold border cursor-pointer transition-colors ${
+                  overrideMode
+                    ? "bg-amber-50 border-amber-300 text-amber-800"
+                    : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                {overrideMode ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                <span>{overrideMode ? "Override Unlocked" : "Authorized Override"}</span>
+              </button>
+            )}
           </div>
 
+          {configWarning && (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>{configWarning}</span>
+            </div>
+          )}
+
+          {overrideMode && (
+            <div>
+              <label className="block text-xs font-semibold text-amber-800 mb-1">
+                Authorized Override Reason
+              </label>
+              <input
+                type="text"
+                name="salary_override_reason"
+                value={formData.salary_override_reason}
+                onChange={handleChange}
+                placeholder="Explain why category-calculated salary values are being overridden for this employee..."
+                className="w-full px-3 py-2 border border-amber-300 bg-amber-50/40 rounded-md text-xs outline-none focus:ring-2 focus:ring-amber-400"
+              />
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+            {(!enabledComponentCodes || enabledComponentCodes.has("basic")) && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Basic
@@ -1604,10 +1928,13 @@ export default function RegisterEmployee({
                 name="basic"
                 value={formData.basic}
                 onChange={handleChange}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                readOnly={companyCategories.length > 0 && !overrideMode}
+                className={`w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none ${companyCategories.length > 0 && !overrideMode ? "bg-slate-50 text-slate-700" : ""}`}
               />
             </div>
+            )}
 
+            {(!enabledComponentCodes || enabledComponentCodes.has("hra")) && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 HRA
@@ -1618,11 +1945,14 @@ export default function RegisterEmployee({
                 name="hra"
                 value={formData.hra}
                 onChange={handleChange}
+                readOnly={companyCategories.length > 0 && !overrideMode}
                 placeholder="0.00"
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                className={`w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none ${companyCategories.length > 0 && !overrideMode ? "bg-slate-50 text-slate-700" : ""}`}
               />
             </div>
+            )}
 
+            {(!enabledComponentCodes || enabledComponentCodes.has("cca_site_allowance")) && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 CCA / Site Allowance
@@ -1633,10 +1963,13 @@ export default function RegisterEmployee({
                 name="cca_site_allowance"
                 value={formData.cca_site_allowance}
                 onChange={handleChange}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                readOnly={companyCategories.length > 0 && !overrideMode}
+                className={`w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none ${companyCategories.length > 0 && !overrideMode ? "bg-slate-50 text-slate-700" : ""}`}
               />
             </div>
+            )}
 
+            {(!enabledComponentCodes || enabledComponentCodes.has("attendance_bonus")) && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Attendance Bonus
@@ -1651,7 +1984,9 @@ export default function RegisterEmployee({
                 className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
               />
             </div>
+            )}
 
+            {(!enabledComponentCodes || enabledComponentCodes.has("bonus")) && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Bonus
@@ -1662,11 +1997,14 @@ export default function RegisterEmployee({
                 name="bonus"
                 value={formData.bonus}
                 onChange={handleChange}
+                readOnly={companyCategories.length > 0 && !overrideMode}
                 placeholder="0.00"
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                className={`w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none ${companyCategories.length > 0 && !overrideMode ? "bg-slate-50 text-slate-700" : ""}`}
               />
             </div>
+            )}
 
+            {(!enabledComponentCodes || enabledComponentCodes.has("leave_encashment")) && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Leave Encashment
@@ -1677,11 +2015,14 @@ export default function RegisterEmployee({
                 name="leave_encashment"
                 value={formData.leave_encashment}
                 onChange={handleChange}
+                readOnly={companyCategories.length > 0 && !overrideMode}
                 placeholder="0.00"
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                className={`w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none ${companyCategories.length > 0 && !overrideMode ? "bg-slate-50 text-slate-700" : ""}`}
               />
             </div>
+            )}
 
+            {(!enabledComponentCodes || enabledComponentCodes.has("gross_salary")) && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Gross Salary
@@ -1692,13 +2033,15 @@ export default function RegisterEmployee({
                 name="gross_salary"
                 value={formData.gross_salary}
                 onChange={handleChange}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                readOnly={companyCategories.length > 0 && !overrideMode}
+                className={`w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none ${companyCategories.length > 0 && !overrideMode ? "bg-slate-50 text-slate-700 font-semibold" : ""}`}
               />
             </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                PF
+                PF (Employer)
               </label>
               <input
                 type="number"
@@ -1706,11 +2049,13 @@ export default function RegisterEmployee({
                 name="pf_13"
                 value={formData.pf_13}
                 onChange={handleChange}
+                readOnly={companyCategories.length > 0 && !overrideMode}
                 placeholder="0.00"
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                className={`w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none ${companyCategories.length > 0 && !overrideMode ? "bg-slate-50 text-slate-700" : ""}`}
               />
             </div>
 
+            {(!enabledComponentCodes || enabledComponentCodes.has("ctc")) && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 CTC
@@ -1721,10 +2066,59 @@ export default function RegisterEmployee({
                 name="ctc"
                 value={formData.ctc}
                 onChange={handleChange}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                readOnly={companyCategories.length > 0 && !overrideMode}
+                className={`w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-emerald-500 outline-none ${companyCategories.length > 0 && !overrideMode ? "bg-slate-50 text-slate-700 font-semibold" : ""}`}
               />
             </div>
+            )}
+
+            {customComponentDefs.map((comp) => (
+              <div key={comp.code}>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {comp.name}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={formData.custom_salary_components?.[comp.code] ?? comp.amount ?? 0}
+                  readOnly={!overrideMode}
+                  onChange={(e) => {
+                    const val = Number(e.target.value || 0);
+                    const nextCustom = { ...(formData.custom_salary_components || {}), [comp.code]: val };
+                    setFormData((prev) => ({ ...prev, custom_salary_components: nextCustom }));
+                    if (overrideMode && formData.company && formData.salary_category) {
+                      const nextOverrides = { ...salaryOverrides, [comp.code]: val };
+                      setSalaryOverrides(nextOverrides);
+                      applyCalculatedPreview(
+                        formData.company,
+                        formData.salary_category,
+                        formData.category,
+                        { attendance_bonus: Number(formData.attendance_bonus || 0) },
+                        nextOverrides
+                      );
+                    }
+                  }}
+                  className={`w-full px-3 py-2 border border-slate-300 rounded-md text-sm outline-none ${!overrideMode ? "bg-slate-50 text-slate-700" : ""}`}
+                />
+              </div>
+            ))}
           </div>
+
+          {statutoryEstimates && (
+            <div className="bg-slate-50 rounded-lg border border-slate-200 p-3 text-xs flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-4">
+                {Object.values(statutoryEstimates.statutory || {}).map((s) => (
+                  <div key={s.code}>
+                    <span className="text-slate-500">{s.name}: </span>
+                    <span className="font-semibold text-slate-800">₹{Number(s.amount).toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="font-bold text-emerald-700">
+                Net Nominal: ₹{Number(statutoryEstimates.net_nominal_salary || 0).toLocaleString()} (v{statutoryEstimates.config_version})
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Section 5: Documentation */}

@@ -8,6 +8,7 @@ import * as XLSX from "xlsx";
 import Swal from "sweetalert2";
 import RegisterEmployee from "../components/employee/RegisterEmployee";
 import { printForm } from "../utils/printForm";
+import { exportEmployeesMasterRbuExcel } from "../utils/employeeExcelExport";
 import { getEmployeeNeftSlips, downloadSalarySlip, generateSlipDocHTML } from "../utils/salarySlipService";
 
 export default function Employees() {
@@ -111,6 +112,9 @@ export default function Employees() {
     setCurrentPage(1);
   }, []);
 
+  const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
+  const issueFilter = searchParams.get("issue") || "";
+
   // Filtered employees list (Real-time on every keystroke and filter change)
   const filteredEmployees = useMemo(() => {
     let result = allEmployees;
@@ -179,6 +183,34 @@ export default function Employees() {
       );
     }
 
+    if (issueFilter) {
+      result = result.filter((emp) => {
+        if (issueFilter === "missing_uan") return !String(emp.uan_no || "").trim();
+        if (issueFilter === "missing_esic") return !String(emp.esic_no || "").trim();
+        if (issueFilter === "missing_bank") {
+          return !(
+            String(emp.bank_name || "").trim() &&
+            String(emp.account_no || "").trim() &&
+            String(emp.ifsc_code || "").trim()
+          );
+        }
+        if (issueFilter === "missing_salary_structure") {
+          return Number(emp.basic || 0) <= 0;
+        }
+        if (issueFilter === "unassigned_category") {
+          return !emp.salary_category && !String(emp.category || "").trim();
+        }
+        if (issueFilter === "incomplete_mandatory") {
+          return !(
+            String(emp.balaji_emp_code || "").trim() &&
+            String(emp.name || "").trim() &&
+            emp.company
+          );
+        }
+        return true;
+      });
+    }
+
     return result;
   }, [
     allEmployees,
@@ -188,6 +220,7 @@ export default function Employees() {
     selectedDesignation,
     selectedCategory,
     selectedSex,
+    issueFilter,
   ]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEmployees.length / pageSize));
@@ -199,7 +232,6 @@ export default function Employees() {
   }, [filteredEmployees, currentPage, pageSize]);
 
   // Redirection & Row Highlighting from Dashboard
-  const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const initialHighlightName = searchParams.get("highlight") || location.state?.highlightName || "";
   const initialHighlightCode = searchParams.get("code") || location.state?.highlightCode || "";
 
@@ -513,6 +545,20 @@ export default function Employees() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Employees_Template");
     XLSX.writeFile(wb, "Employee_Import_Template.xlsx");
+  };
+
+  // Download Employee Data as Master RBU Styled Excel
+  const handleDownloadEmployees = async () => {
+    const list = hasActiveFilters ? filteredEmployees : allEmployees;
+    if (!list || list.length === 0) {
+      Swal.fire({
+        icon: "info",
+        title: "No Data",
+        text: "There are no employee records to download.",
+      });
+      return;
+    }
+    await exportEmployeesMasterRbuExcel(list, companiesList, "All_Employees_Master_Report.xlsx");
   };
 
   // Direct 1-Click Excel File Import Handler
@@ -1015,11 +1061,6 @@ export default function Employees() {
       { key: "department", label: "Department", render: (r) => r.department || "-" },
       { key: "designation", label: "Designation", render: (r) => r.designation || "-" },
       { key: "category", label: "Category", render: (r) => r.category || "-" },
-      {
-        key: "location",
-        label: "Location / City",
-        render: (r) => r.current_address_city || (typeof r.company === "object" ? r.company?.name : r.company) || "-",
-      },
     ],
     [currentPage, pageSize]
   );
@@ -1121,6 +1162,18 @@ export default function Employees() {
               >
                 <Download className="w-3.5 h-3.5 text-slate-600" />
                 <span>Template</span>
+              </button>
+
+              {/* Download Employees Excel Button */}
+              <button
+                type="button"
+                onClick={handleDownloadEmployees}
+                disabled={loading || allEmployees.length === 0}
+                className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 rounded-md transition-colors font-medium text-xs border border-slate-300 shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                title="Download Employee Data as Excel"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Download</span>
               </button>
 
               {/* Direct 1-Click Excel Upload Button */}

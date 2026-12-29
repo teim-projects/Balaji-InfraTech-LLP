@@ -12,7 +12,6 @@ import {
   Database,
   X,
   ChevronDown,
-  Calculator,
 } from "lucide-react";
 import { useUserRole } from "../hooks/useAuth";
 
@@ -30,7 +29,6 @@ const allItems = [
     children: [
       { key: "companies", label: "Companies", icon: Building2, path: "/companies" },
       { key: "employees", label: "Employees", icon: UserCheck, path: "/employees" },
-      { key: "formulas", label: "Formulaes", icon: Calculator, path: "/master-data/formulas" },
     ],
   },
   { key: "accounts", label: "Accounts", icon: Briefcase, path: "/accounts" },

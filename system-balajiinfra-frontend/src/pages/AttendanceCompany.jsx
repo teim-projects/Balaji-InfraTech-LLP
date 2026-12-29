@@ -1,1484 +1,1824 @@
-import React, { useEffect, useState, useCallback, useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 import Base from "../components/Base";
-import { useParams, useNavigate } from "react-router-dom";
-import { Building, Upload, Download, Save, Plus, Trash2, Edit3, CheckCircle, AlertTriangle } from "lucide-react";
-import { MdOutlineNavigateNext, MdOutlineNavigateBefore } from "react-icons/md";
 import Swal from "sweetalert2";
-import * as XLSX from "xlsx";
-import RegisterEmployee from "../components/employee/RegisterEmployee";
-import WeeklyWorkingBargraph from "../components/WeeklyWorkingBargraph";
-import DeductionsPieChart from "../components/DeductionsPieChart";
+import {
+  ArrowLeft,
+  Building,
+  Upload,
+  Download,
+  Save,
+  Plus,
+  Users,
+  Search,
+  Send,
+  CheckCircle2,
+  Lock,
+  Unlock,
+  Trash2,
+  AlertTriangle,
+  X,
+  FileSpreadsheet,
+  Clock,
+  CalendarCheck,
+  IndianRupee,
+  ChevronDown,
+  ChevronUp,
+} from "lucide-react";
+import ResponsiveActionBar from "../components/common/ResponsiveActionBar";
+import { DEFAULT_ATTENDANCE_HEADINGS, getAttColColor } from "../utils/attendanceTemplateDefaults";
+
+function toFieldCode(col, idx = 0) {
+  if (col?.field_code) return col.field_code;
+  const cleaned = String(col?.label || `col_${idx + 1}`)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return cleaned || `col_${idx + 1}`;
+}
+
+const EMP_MAPPING_ALIASES = {
+  employee_code: "balaji_emp_code",
+  emp_code: "balaji_emp_code",
+  gate_no: "hrms_id",
+  employee_name: "name",
+  full_name: "name",
+  basic_salary: "basic",
+  cca: "cca_site_allowance",
+  transport: "transport_allowance",
+};
+
+function resolveEmployeeField(emp, col) {
+  if (!emp) return "";
+  const rawMap = col?.field_mapping || toFieldCode(col);
+  const key = EMP_MAPPING_ALIASES[rawMap] || rawMap;
+  const val = emp[key] ?? emp[rawMap] ?? "";
+  return val === null || val === undefined ? "" : String(val);
+}
+
+function inferColumnMetadata(col, idx = 0) {
+  const c = { ...col, field_code: toFieldCode(col, idx) };
+  const norm = String(c.label || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const ctype = c.column_type;
+  const fmap = c.field_mapping || "";
+
+  if (!ctype || (ctype === "manual_input" && !fmap)) {
+    if (["srno", "sno", "serialno"].includes(norm)) {
+      return { ...c, column_type: "auto_number", data_type: "integer", editable: false, default_value: "" };
+    }
+    if (["gateno", "hrmsid", "gate", "biometricid"].includes(norm)) {
+      return { ...c, column_type: "employee_master", data_type: "text", field_mapping: "hrms_id", editable: false, default_value: "" };
+    }
+    if (["balajiempcode", "empcode", "employeecode", "empid"].includes(norm)) {
+      return { ...c, column_type: "employee_master", data_type: "text", field_mapping: "balaji_emp_code", editable: true, default_value: "" };
+    }
+    if (["name", "employeename", "fullname"].includes(norm)) {
+      return { ...c, column_type: "employee_master", data_type: "text", field_mapping: "name", editable: false, default_value: "" };
+    }
+    if (["department", "designation", "category"].includes(norm)) {
+      return { ...c, column_type: "employee_master", data_type: "text", field_mapping: norm, editable: false, default_value: "" };
+    }
+    if (["8hrs", "4hrs", "dutysalary", "otsalary", "netsalary"].includes(norm)) {
+      return { ...c, column_type: "payroll_result", data_type: "currency", editable: false, default_value: "Pending Payroll" };
+    }
+    if (["remark", "remarks"].includes(norm)) {
+      return { ...c, data_type: "text", default_value: "" };
+    }
+  } else if (ctype === "employee_master") {
+    return {
+      ...c,
+      data_type: "text",
+      default_value: String(c.default_value || "") === "0" ? "" : c.default_value,
+    };
+  }
+  return c;
+}
 
 export default function AttendanceCompany() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const [company, setCompany] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [isEditing, setIsEditing] = useState(false);
-  const [isSaved, setIsSaved] = useState(false);
-  const [selectedDate, setSelectedDate] = useState(
-    new Date().toISOString().split("T")[0]
-  );
-
-  const [dbEmployees, setDbEmployees] = useState([]);
-  const [showRegisterEmployee, setShowRegisterEmployee] = useState(false);
-  const [registerInitialData, setRegisterInitialData] = useState(null);
-
-  const [attendanceRows, setAttendanceRows] = useState([]);
-  const [punchingData, setPunchingData] = useState(null);
-  const [savedAttendanceRows, setSavedAttendanceRows] = useState([]);
-  const [savedPunchingData, setSavedPunchingData] = useState(null);
-  const [lastSavedTimestamp, setLastSavedTimestamp] = useState(Date.now());
-  const [page, setPage] = useState(1);
-  const pageSize = 15;
-
-  const totalPages = useMemo(() => Math.max(1, Math.ceil(attendanceRows.length / pageSize)), [attendanceRows.length, pageSize]);
-
-  const paginatedRows = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return attendanceRows.slice(start, start + pageSize);
-  }, [attendanceRows, page, pageSize]);
 
   const BASE_API = import.meta.env.VITE_BASE_API_URL ?? "http://127.0.0.1:8000";
-  const token = useMemo(() => (
-    localStorage.getItem("access") ||
-    localStorage.getItem("access_token") ||
-    localStorage.getItem("token") ||
-    ""
-  ), []);
+  const apiRoot = useMemo(() => BASE_API.replace(/\/$/, ""), [BASE_API]);
+  const token = useMemo(
+    () =>
+      localStorage.getItem("access") ||
+      localStorage.getItem("access_token") ||
+      localStorage.getItem("token") ||
+      "",
+    []
+  );
+  const authHeaders = useMemo(
+    () => ({
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    }),
+    [token]
+  );
 
-  // Formula recalculation helper
-  const calculateFormulas = (row) => {
-    const mandays = parseFloat(row.mandays) || 0;
-    const ot = parseFloat(row.ot) || 0;
+  const [company, setCompany] = useState(null);
+  const [applicableEmployeesCount, setApplicableEmployeesCount] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
-    // Formulas:
-    // Balaji attendance standard: 26 mandays monthly threshold for extra days
-    // EXTRA DAY = MANDAYS > 26 ? MANDAYS - 26 : 0
-    // EXTRA OT = EXTRA DAY * 8
-    // PAYABLE MANDAYS = MANDAYS - EXTRA DAY
-    // PAYABLE OT = OT + EXTRA OT
-    const extra_days = mandays > 26 ? parseFloat((mandays - 26).toFixed(2)) : 0;
-    const extra_ot = parseFloat((extra_days * 8).toFixed(2));
-    const payable_mandays = Math.max(0, parseFloat((mandays - extra_days).toFixed(2)));
-    const payable_ot = parseFloat((ot + extra_ot).toFixed(2));
+  const [payrollMonth, setPayrollMonth] = useState(
+    () => new URLSearchParams(window.location.search).get("month") || new Date().toISOString().slice(0, 7)
+  );
+  const [periodStart, setPeriodStart] = useState("");
+  const [periodEnd, setPeriodEnd] = useState("");
+  const [batch, setBatch] = useState(null);
+  const [rows, setRows] = useState([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [rowStatusFilter, setRowStatusFilter] = useState("all"); // all | completed | pending | invalid
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
 
-    // Deductions
-    const deduction_other = parseFloat(row.deduction_other) || 0;
-    const deduction_shows_tshirt = parseFloat(row.deduction_shows_tshirt) || 0;
-    const deduction_rashan = parseFloat(row.deduction_rashan) || 0;
-    const deduction_room_rent = parseFloat(row.deduction_room_rent) || 0;
-    const deduction_light_bill = parseFloat(row.deduction_light_bill) || 0;
-    const deduction_lpg = parseFloat(row.deduction_lpg) || 0;
-    const extra_deductions = parseFloat(row.extra_deductions) || 0;
-    const total_deduction = Math.round(
-      deduction_other +
-      deduction_shows_tshirt +
-      deduction_rashan +
-      deduction_room_rent +
-      deduction_light_bill +
-      deduction_lpg
+  // Add Employee modal
+  const [showAddEmpModal, setShowAddEmpModal] = useState(false);
+  const [empLookupCode, setEmpLookupCode] = useState("");
+  const [lookingUpEmp, setLookingUpEmp] = useState(false);
+  const [lookedUpEmp, setLookedUpEmp] = useState(null);
+  const [empLookupError, setEmpLookupError] = useState("");
+
+  // Excel Import Preview modal
+  const fileInputRef = useRef(null);
+  const [importPreview, setImportPreview] = useState(null);
+  const [importingPreview, setImportingPreview] = useState(false);
+  const [expandedCards, setExpandedCards] = useState({});
+
+  const isLockedOrApproved = batch?.status === "approved" || batch?.status === "locked";
+
+  const activeColumns = useMemo(() => {
+    const rawCols =
+      (isLockedOrApproved && batch?.template_snapshot && batch.template_snapshot.length > 0
+        ? batch.template_snapshot
+        : company?.attendance_template && company.attendance_template.length > 0
+          ? company.attendance_template
+          : batch?.template_snapshot) || DEFAULT_ATTENDANCE_HEADINGS;
+    return rawCols
+      .map((c, idx) => inferColumnMetadata(c, idx))
+      .filter((c) => c.status !== "inactive" && c.visible !== false);
+  }, [batch, company, isLockedOrApproved]);
+
+  const groupedHeaders = useMemo(() => {
+    const groups = [];
+    activeColumns.forEach((col) => {
+      const grp = col.group || "";
+      const last = groups[groups.length - 1];
+      if (last && last.group === grp) {
+        last.span += 1;
+      } else {
+        groups.push({
+          group: grp,
+          color: getAttColColor(col),
+          fontColor: col.font_color || "#ffffff",
+          span: 1,
+        });
+      }
+    });
+    return groups;
+  }, [activeColumns]);
+
+  const isLockedOrApprovedCheck = isLockedOrApproved;
+
+  // Row completeness & validation classifier (distinguishes actual 0 from blank!)
+  const getRowStatus = useCallback(
+    (row) => {
+      if (row.errors && row.errors.length > 0) return "invalid";
+      const vals = row.values || {};
+      const requiredManualCols = activeColumns.filter(
+        (c) => c.column_type === "manual_input" && c.required
+      );
+      if (requiredManualCols.length > 0) {
+        const missingReq = requiredManualCols.some((c) => {
+          const v = vals[c.field_code];
+          return v === undefined || v === null || String(v).trim() === "";
+        });
+        if (missingReq) return "pending";
+      } else {
+        // Fallback: require at least paid_days / mandays to be explicitly entered (0 is valid, blank is pending)
+        const pdCol = activeColumns.find((c) => ["paid_days", "mandays", "manday"].includes(c.field_code));
+        if (pdCol) {
+          const v = vals[pdCol.field_code];
+          if (v === undefined || v === null || String(v).trim() === "") return "pending";
+        }
+      }
+      return "completed";
+    },
+    [activeColumns]
+  );
+
+  // Dynamic KPIs computed from current rows & company applicable employees
+  const kpiMetrics = useMemo(() => {
+    const paidDaysCol = activeColumns.find((c) => ["paid_days", "mandays", "manday"].includes(c.field_code));
+    const otCol = activeColumns.find((c) => ["ot_hours", "ot"].includes(c.field_code));
+    const totalDedCol = activeColumns.find((c) => c.field_code === "total_deduction");
+    const manualDedCols = activeColumns.filter(
+      (c) =>
+        c.column_type === "manual_input" &&
+        c.field_code !== "total_deduction" &&
+        (String(c.group || "").toLowerCase().includes("ded") ||
+          ["other_deduction", "shoes_deduction", "rashan", "room_rent", "light_bill", "lpg", "advance", "canteen"].includes(c.field_code))
     );
 
-    return {
-      ...row,
-      mandays,
-      ot,
-      extra_days,
-      extra_ot,
-      payable_mandays,
-      payable_ot,
-      deduction_other,
-      deduction_shows_tshirt,
-      deduction_rashan,
-      deduction_room_rent,
-      deduction_light_bill,
-      deduction_lpg,
-      total_deduction,
-      extra_deductions
-    };
-  };
+    const uniqueCompleted = new Set();
+    let totalPaidDays = 0;
+    let totalOtHours = 0;
+    let totalDeductions = 0;
 
-  // Fetch Company Details
-  useEffect(() => {
-    const fetchCompany = async () => {
-      try {
-        const res = await fetch(`${BASE_API.replace(/\/$/, "")}/payroll/companies/${id}/`, {
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
+    rows.forEach((r) => {
+      const st = getRowStatus(r);
+      const empKey = r.employee_id || r.employee_code || r._rowKey;
+      if (st === "completed") uniqueCompleted.add(empKey);
+
+      const v = r.values || {};
+      if (paidDaysCol) {
+        const n = parseFloat(v[paidDaysCol.field_code]);
+        if (!isNaN(n)) totalPaidDays += n;
+      }
+      if (otCol) {
+        const n = parseFloat(v[otCol.field_code]);
+        if (!isNaN(n)) totalOtHours += n;
+      }
+      if (totalDedCol) {
+        const n = parseFloat(v[totalDedCol.field_code]);
+        if (!isNaN(n)) totalDeductions += n;
+      } else {
+        manualDedCols.forEach((dc) => {
+          const n = parseFloat(v[dc.field_code]);
+          if (!isNaN(n)) totalDeductions += n;
         });
-
-        if (res.ok) {
-          const data = await res.json();
-          setCompany(data);
-        }
-      } catch (err) {
-        console.error("Failed to fetch company", err);
-      } finally {
-        setLoading(false);
       }
-    };
-
-    fetchCompany();
-  }, [id, BASE_API, token]);
-
-  // Fetch Employees from Database to check presence
-  const fetchDbEmployees = useCallback(async () => {
-    try {
-      const url = `${BASE_API.replace(/\/$/, "")}/payroll/employee-details/?page_size=1000`;
-      const res = await fetch(url, {
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const list = Array.isArray(data.results) ? data.results : Array.isArray(data) ? data : [];
-        setDbEmployees(list);
-      }
-    } catch (err) {
-      console.error("Failed to fetch employees", err);
-    }
-  }, [BASE_API, token]);
-
-  useEffect(() => {
-    fetchDbEmployees();
-  }, [fetchDbEmployees]);
-
-  // Check if an employee is present in the system database
-  const checkEmployeePresence = useCallback((empCode, empName) => {
-    const cleanCode = (empCode || "").trim().toLowerCase();
-    const cleanName = (empName || "").trim().toLowerCase();
-    if (!cleanCode && !cleanName) return false;
-    return dbEmployees.some((e) => {
-      const dbCode = (e.balaji_emp_code || "").trim().toLowerCase();
-      const dbName = (e.name || "").trim().toLowerCase();
-      return (cleanCode && dbCode === cleanCode) || (cleanName && dbName === cleanName);
     });
-  }, [dbEmployees]);
 
-  // Fetch Existing Attendance Records for Selected Date/Month
-  const fetchAttendanceRecords = useCallback(async () => {
-    if (!id || !selectedDate) return;
+    const applicable = Math.max(applicableEmployeesCount, rows.length);
+    const completed = uniqueCompleted.size;
+    const pending = Math.max(0, applicable - completed);
+    const completionPct = applicable > 0 ? Math.round((completed / applicable) * 1000) / 10 : 0;
+
+    return {
+      applicable,
+      completed,
+      pending,
+      completionPct,
+      hasPaidDays: Boolean(paidDaysCol),
+      totalPaidDays: Math.round(totalPaidDays * 100) / 100,
+      hasOt: Boolean(otCol),
+      totalOtHours: Math.round(totalOtHours * 100) / 100,
+      totalDeductions: Math.round(totalDeductions * 100) / 100,
+    };
+  }, [activeColumns, applicableEmployeesCount, getRowStatus, rows]);
+
+  // Fetch company + batch + records + applicable employee count
+  const fetchCompanyAndBatch = useCallback(async () => {
+    if (!id) return;
+    setLoading(true);
     try {
-      const formattedDate = company?.salary_type === "monthly" ? selectedDate.substring(0, 7) : selectedDate;
-      const url = `${BASE_API.replace(/\/$/, "")}/payroll/attendance-records/?company=${id}&attendance_date=${formattedDate}`;
-      const res = await fetch(url, {
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-      });
+      const [compRes, batchRes, recRes, empCountRes] = await Promise.all([
+        fetch(`${apiRoot}/payroll/companies/${id}/`, { headers: authHeaders }),
+        fetch(`${apiRoot}/payroll/attendance-batches/?company=${id}&payroll_month=${payrollMonth}`, {
+          headers: authHeaders,
+        }),
+        fetch(`${apiRoot}/payroll/attendance-records/?company=${id}&attendance_date=${payrollMonth}`, {
+          headers: authHeaders,
+        }),
+        fetch(`${apiRoot}/payroll/attendance-batches/load-company-employees/`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ company: Number(id) }),
+        }),
+      ]);
 
-      if (res.ok) {
-        const data = await res.json();
-        const records = Array.isArray(data.results) ? data.results : Array.isArray(data) ? data : [];
-        if (records.length > 0) {
-          const formatted = records.map((r, idx) => {
-            const mandays = parseFloat(r.mandays) || 0;
-            const ot = parseFloat(r.ot) || 0;
-            const calc = calculateFormulas({
-              id: r.id || idx + 1,
-              db_id: r.id || null,
-              sr_no: r.sr_no || idx + 1,
-              emp_code: r.emp_code || "",
-              emp_name: r.emp_name || "",
-              mandays,
-              ot,
-              remark: r.remark || "",
-              deduction_other: parseFloat(r.deduction_other) || 0,
-              deduction_shows_tshirt: parseFloat(r.deduction_shows_tshirt) || 0,
-              deduction_rashan: parseFloat(r.deduction_rashan) || 0,
-              deduction_room_rent: parseFloat(r.deduction_room_rent) || 0,
-              deduction_light_bill: parseFloat(r.deduction_light_bill) || 0,
-              deduction_lpg: parseFloat(r.deduction_lpg) || 0,
-              total_deduction: parseFloat(r.total_deduction) || 0,
-              extra_deductions: parseFloat(r.extra_deductions) || 0,
-            });
-            // If DB values are present and adhere to capping, use them, otherwise use standard formula
-            if (r.payable_mandays !== undefined && r.payable_mandays !== null && r.payable_mandays !== "") {
-              const pMandays = parseFloat(r.payable_mandays) || 0;
-              if (mandays > 26 && pMandays > 26) {
-                calc.payable_mandays = Math.max(0, parseFloat((mandays - calc.extra_days).toFixed(2)));
-              } else {
-                calc.payable_mandays = pMandays;
-              }
-            }
-            if (r.payable_ot !== undefined && r.payable_ot !== null && r.payable_ot !== "") {
-              const pOt = parseFloat(r.payable_ot) || 0;
-              if (pOt < ot + calc.extra_ot) {
-                calc.payable_ot = parseFloat((ot + calc.extra_ot).toFixed(2));
-              } else {
-                calc.payable_ot = pOt;
-              }
-            }
-            if (r.extra_days !== undefined && r.extra_days !== null && r.extra_days !== "") {
-              const eDays = parseFloat(r.extra_days) || 0;
-              calc.extra_days = (mandays > 26 && eDays === 0) ? parseFloat((mandays - 26).toFixed(2)) : eDays;
-            }
-            if (r.extra_ot !== undefined && r.extra_ot !== null && r.extra_ot !== "") {
-              const eOt = parseFloat(r.extra_ot) || 0;
-              calc.extra_ot = (calc.extra_days > 0 && eOt === 0) ? parseFloat((calc.extra_days * 8).toFixed(2)) : eOt;
-            }
-            return calc;
-          });
-          setAttendanceRows(formatted);
-          setSavedAttendanceRows(formatted);
-          setPunchingData(null);
-          setSavedPunchingData(null);
-          setLastSavedTimestamp(Date.now());
-          setIsSaved(true);
-          setIsEditing(false);
-        } else {
-          setAttendanceRows([]);
-          setSavedAttendanceRows([]);
-          setPunchingData(null);
-          setSavedPunchingData(null);
-          setIsSaved(false);
-          setIsEditing(false);
-        }
-
+      let compData = null;
+      if (compRes.ok) {
+        compData = await compRes.json();
+        setCompany(compData);
       }
-    } catch (err) {
-      console.error("Failed to fetch attendance records", err);
-    }
-  }, [id, selectedDate, company, BASE_API, token]);
+      let companyEmps = [];
+      if (empCountRes.ok) {
+        const empData = await empCountRes.json();
+        companyEmps = empData.employees || [];
+        setApplicableEmployeesCount(companyEmps.length);
+      }
+      const empById = new Map(companyEmps.map((e) => [e.id, e]));
+      const empByCode = new Map(
+        companyEmps.filter((e) => e.balaji_emp_code).map((e) => [String(e.balaji_emp_code).trim().toUpperCase(), e])
+      );
+      const empByHrms = new Map(
+        companyEmps.filter((e) => e.hrms_id).map((e) => [String(e.hrms_id).trim().toUpperCase(), e])
+      );
 
-  useEffect(() => {
-    fetchAttendanceRecords();
-  }, [fetchAttendanceRecords]);
+      let activeBatch = null;
+      if (batchRes.ok) {
+        const bData = await batchRes.json();
+        const bList = Array.isArray(bData) ? bData : bData.results || [];
+        activeBatch = bList[0] || null;
+        setBatch(activeBatch);
+        if (activeBatch?.period_start) setPeriodStart(activeBatch.period_start);
+        if (activeBatch?.period_end) setPeriodEnd(activeBatch.period_end);
+      }
 
-  // Excel / CSV File Import Handler
-  const handleFileImport = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
+      const rawColsForLoad =
+        (activeBatch?.status === "approved" || activeBatch?.status === "locked") &&
+          activeBatch?.template_snapshot?.length > 0
+          ? activeBatch.template_snapshot
+          : compData?.attendance_template?.length > 0
+            ? compData.attendance_template
+            : DEFAULT_ATTENDANCE_HEADINGS;
+      const colsForLoad = rawColsForLoad
+        .map((c, i) => inferColumnMetadata(c, i))
+        .filter((c) => c.status !== "inactive" && c.visible !== false);
 
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const data = new Uint8Array(evt.target.result);
-        const workbook = XLSX.read(data, { type: "array" });
-
-        let extractedRows = [];
-        let extractedPunch = null;
-
-        // Iterate through sheets in workbook
-        for (const sheetName of workbook.SheetNames) {
-          const sheet = workbook.Sheets[sheetName];
-          const rowsJson = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
-          if (!rowsJson || rowsJson.length === 0) continue;
-
-          // 1. Check for Daily Punching Sheet (has Work / Overtime / Status rows with 20+ day columns)
-          let isPunchSheet = false;
-          for (let r = 0; r < Math.min(10, rowsJson.length); r++) {
-            const row = rowsJson[r];
-            const numCount = row.filter(
-              c => typeof c === "number" || (typeof c === "string" && /^\d{1,2}$/.test(c.trim()))
-            ).length;
-            if (numCount >= 20) {
-              isPunchSheet = true;
-              break;
-            }
-          }
-
-          if (isPunchSheet && !extractedPunch) {
-            let weeklyWork = [0, 0, 0, 0, 0];
-            let weeklyOt = [0, 0, 0, 0, 0];
-            let weeklyMandays = [0, 0, 0, 0, 0];
-
-            for (let r = 0; r < rowsJson.length; r++) {
-              const row = rowsJson[r];
-              if (!row || !row[0]) continue;
-              const label = String(row[0]).trim();
-              if (label === "Work") {
-                for (let d = 0; d < 31; d++) {
-                  const val = parseFloat(row[d + 1]) || 0;
-                  const w = Math.min(4, Math.floor(d / 7));
-                  weeklyWork[w] += val;
-                }
-              } else if (label === "Overtime") {
-                for (let d = 0; d < 31; d++) {
-                  const val = parseFloat(row[d + 1]) || 0;
-                  const w = Math.min(4, Math.floor(d / 7));
-                  weeklyOt[w] += val;
-                }
-              } else if (label === "Status") {
-                for (let d = 0; d < 31; d++) {
-                  const st = String(row[d + 1] || "").trim();
-                  const w = Math.min(4, Math.floor(d / 7));
-                  if (st.startsWith("P")) weeklyMandays[w]++;
-                }
-              }
-            }
-
-            if (weeklyWork.some(v => v > 0) || weeklyMandays.some(v => v > 0)) {
-              extractedPunch = { weeklyWork, weeklyOt, weeklyMandays };
-            }
-          }
-
-          // 2. Check for Summary Table (contains 'emp code' and 'manday' / 'emp name')
-          let headerRowIndex = -1;
-          for (let i = 0; i < Math.min(15, rowsJson.length); i++) {
-            const rowStr = rowsJson[i].map(c => String(c).toLowerCase()).join(" ");
-            if (
-              (rowStr.includes("emp code") || rowStr.includes("code") || rowStr.includes("emp_code")) &&
-              (rowStr.includes("manday") || rowStr.includes("emp name") || rowStr.includes("name"))
-            ) {
-              headerRowIndex = i;
-              break;
-            }
-          }
-
-          if (headerRowIndex !== -1 && extractedRows.length === 0) {
-            const headers = rowsJson[headerRowIndex].map(h => String(h).trim().toLowerCase());
-
-            const getColIdx = (names, exclude = []) => {
-              return headers.findIndex(h =>
-                names.some(n => h.includes(n)) &&
-                !exclude.some(ex => h.includes(ex))
-              );
+      if (recRes.ok) {
+        const rData = await recRes.json();
+        const rList = Array.isArray(rData) ? rData : rData.results || [];
+        const mapped = rList.map((r, idx) => {
+          const baseVals =
+            r.values && Object.keys(r.values).length > 0
+              ? r.values
+              : {
+                employee_code: r.emp_code || "",
+                hrms_id: r.hrms_id || "",
+                employee_name: r.emp_name || "",
+                paid_days: r.mandays ?? "",
+                mandays: r.mandays ?? "",
+                ot_hours: r.ot ?? "",
+                ot: r.ot ?? "",
+                other_deduction: r.deduction_other ?? 0,
+                shoes_deduction: r.deduction_shows_tshirt ?? 0,
+                rashan: r.deduction_rashan ?? 0,
+                room_rent: r.deduction_room_rent ?? 0,
+                light_bill: r.deduction_light_bill ?? 0,
+                lpg: r.deduction_lpg ?? 0,
+                total_deduction: r.total_deduction ?? 0,
+                remark: r.remark || "",
+                ...(r.custom_fields || {}),
+              };
+          const codeLookup = String(r.emp_code || baseVals.employee_code || baseVals.balaji_emp_code || "").trim().toUpperCase();
+          const hrmsLookup = String(r.hrms_id || baseVals.hrms_id || baseVals.gate_no || "").trim().toUpperCase();
+          const empObj =
+            r.employee_data ||
+            (r.employee && empById.get(r.employee)) ||
+            (codeLookup && empByCode.get(codeLookup)) ||
+            (hrmsLookup && empByHrms.get(hrmsLookup)) || {
+              id: r.employee,
+              balaji_emp_code: String(r.emp_code || baseVals.employee_code || ""),
+              hrms_id: String(r.hrms_id || baseVals.hrms_id || ""),
+              name: String(r.emp_name || baseVals.employee_name || ""),
             };
-
-            const colSrNo = getColIdx(["sr.no", "sr no", "sr_no", "sr"]);
-            const colEmpCode = getColIdx(["emp code", "employee code", "code", "emp_code"]);
-            const colEmpName = getColIdx(["emp name", "employee name", "name", "emp_name"]);
-            const colMandays = getColIdx(["mandays", "manday", "man days"], ["payable", "madays", "extra"]);
-            const colOt = getColIdx(["21 & 31 ot", "base ot", "regular ot", "normal ot", "ot", "overtime"], ["extra", "payable", "madays", "mandays"]);
-            const colExtraDays = getColIdx(["extra days", "extra day", "extra_days", "extra_day"]);
-            const colExtraOt = getColIdx(["extra ot", "extra_ot"]);
-            const colPayableMandays = getColIdx(["payable madays", "payable mandays", "payable_mandays", "payable_madays", "payable manday"]);
-            const colPayableOt = getColIdx(["payable ot", "payable_ot", "payable overtime"]);
-            const colRemark = getColIdx(["remark", "remarks", "note"]);
-
-            const colOther = getColIdx(["other", "other ded"]);
-            const colShowsTshirt = getColIdx(["shows & tshirt", "shows and tshirt", "shoes & tshirt", "shoes and tshirt", "shows", "shoes", "tshirt", "t-shirt", "uniform"]);
-            const colRashan = getColIdx(["rashan", "ration", "grocery", "groceries"]);
-            const colRoomRent = getColIdx(["room rent", "room", "rent"]);
-            const colLightBill = getColIdx(["light bill", "electricity", "electric", "power", "light"]);
-            const colLpg = getColIdx(["lpg", "gas", "cylinder"]);
-            const colExtra = getColIdx(["extra deductions", "extra deduction", "extra ded", "extra"]);
-
-            let count = 1;
-
-            for (let i = headerRowIndex + 1; i < rowsJson.length; i++) {
-              const row = rowsJson[i];
-              const rowStr = row.map(c => String(c).toLowerCase()).join(" ");
-              if (!rowStr || rowStr.includes("total") || rowStr.includes("sum") || rowStr.includes("sujal")) continue;
-
-              const empCode = colEmpCode !== -1 && row[colEmpCode] !== undefined ? String(row[colEmpCode]).trim() : "";
-              const empName = colEmpName !== -1 && row[colEmpName] !== undefined ? String(row[colEmpName]).trim() : "";
-              const mandaysRaw = colMandays !== -1 && row[colMandays] !== undefined ? row[colMandays] : 0;
-              const otRaw = colOt !== -1 && row[colOt] !== undefined ? row[colOt] : 0;
-              const remark = colRemark !== -1 && row[colRemark] !== undefined ? String(row[colRemark]).trim() : "";
-
-              // An employee record must have at least an empCode or empName (skips totals and summary rows)
-              if (!empCode && !empName) continue;
-              if (empCode.toLowerCase().includes("emp code") || empName.toLowerCase().includes("emp name")) continue;
-
-              const mandaysVal = parseFloat(mandaysRaw) || 0;
-              const otVal = parseFloat(otRaw) || 0;
-
-              const calculated = calculateFormulas({
-                id: Date.now() + i,
-                sr_no: colSrNo !== -1 && row[colSrNo] ? parseInt(row[colSrNo]) || count : count,
-                emp_code: empCode,
-                emp_name: empName,
-                mandays: mandaysVal,
-                ot: otVal,
-                remark: remark,
-                deduction_other: colOther !== -1 && row[colOther] !== undefined ? parseFloat(row[colOther]) || 0 : 0,
-                deduction_shows_tshirt: colShowsTshirt !== -1 && row[colShowsTshirt] !== undefined ? parseFloat(row[colShowsTshirt]) || 0 : 0,
-                deduction_rashan: colRashan !== -1 && row[colRashan] !== undefined ? parseFloat(row[colRashan]) || 0 : 0,
-                deduction_room_rent: colRoomRent !== -1 && row[colRoomRent] !== undefined ? parseFloat(row[colRoomRent]) || 0 : 0,
-                deduction_light_bill: colLightBill !== -1 && row[colLightBill] !== undefined ? parseFloat(row[colLightBill]) || 0 : 0,
-                deduction_lpg: colLpg !== -1 && row[colLpg] !== undefined ? parseFloat(row[colLpg]) || 0 : 0,
-                extra_deductions: colExtra !== -1 && row[colExtra] !== undefined ? parseFloat(row[colExtra]) || 0 : 0,
-              });
-
-              // If sheet contains explicit precalculated columns, preserve exact values
-              if (colExtraDays !== -1 && row[colExtraDays] !== undefined && row[colExtraDays] !== "") {
-                calculated.extra_days = parseFloat(row[colExtraDays]) || 0;
+          const mergedVals = { ...baseVals };
+          colsForLoad.forEach((col) => {
+            if (col.column_type === "employee_master") {
+              const resolved = resolveEmployeeField(empObj, col);
+              if (resolved !== "") {
+                mergedVals[col.field_code] = resolved;
+              } else if (String(mergedVals[col.field_code] ?? "") === "0") {
+                mergedVals[col.field_code] = "";
               }
-              if (colExtraOt !== -1 && row[colExtraOt] !== undefined && row[colExtraOt] !== "") {
-                calculated.extra_ot = parseFloat(row[colExtraOt]) || 0;
-              }
-              if (colPayableMandays !== -1 && row[colPayableMandays] !== undefined && row[colPayableMandays] !== "") {
-                calculated.payable_mandays = parseFloat(row[colPayableMandays]) || 0;
-              }
-              if (colPayableOt !== -1 && row[colPayableOt] !== undefined && row[colPayableOt] !== "") {
-                calculated.payable_ot = parseFloat(row[colPayableOt]) || 0;
-              }
-
-              extractedRows.push(calculated);
-              count++;
+            } else if (col.column_type === "payroll_result") {
+              mergedVals[col.field_code] = "Pending Payroll";
             }
-          }
-        }
-
-        // Fallback: If no summary table was found, but biometric punch sheet was present, extract from Status rows
-        if (extractedRows.length === 0) {
-          for (const sheetName of workbook.SheetNames) {
-            const sheet = workbook.Sheets[sheetName];
-            const rowsJson = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
-            for (let i = 0; i < rowsJson.length; i++) {
-              const row = rowsJson[i];
-              if (row && String(row[0]).trim() === "Status") {
-                const empCode = row[32] !== undefined ? String(row[32]).trim() : "";
-                const empName = row[33] !== undefined ? String(row[33]).trim() : "";
-                if (empCode || empName) {
-                  const mandays = parseFloat(row[34]) || 0;
-                  const baseOt = parseFloat(row[36]) || 0;
-                  const calculated = calculateFormulas({
-                    id: Date.now() + i,
-                    sr_no: extractedRows.length + 1,
-                    emp_code: empCode,
-                    emp_name: empName,
-                    mandays: mandays,
-                    ot: baseOt,
-                    remark: "",
-                    deduction_other: 0,
-                    deduction_shows_tshirt: 0,
-                    deduction_rashan: 0,
-                    deduction_room_rent: 0,
-                    deduction_light_bill: 0,
-                    deduction_lpg: 0,
-                    extra_deductions: 0
-                  });
-                  extractedRows.push(calculated);
-                }
-              }
-            }
-            if (extractedRows.length > 0) break;
-          }
-        }
-
-        if (extractedPunch) {
-          setPunchingData(extractedPunch);
-        }
-
-        if (extractedRows.length > 0) {
-          setAttendanceRows(extractedRows);
-          setIsEditing(true);
-          setIsSaved(false);
-          Swal.fire({
-            icon: "success",
-            title: "Attendance Sheet & Analytics Ready",
-            text: `Extracted ${extractedRows.length} employee records with auto-calculated formulas, deductions, and weekly working bar graph!`,
-            timer: 2400,
-            showConfirmButton: false
           });
-        } else if (extractedPunch) {
-          Swal.fire({
-            icon: "success",
-            title: "Punching Data Loaded",
-            text: "Weekly working hours and shifts extracted for bar graph!",
-            timer: 2000,
-            showConfirmButton: false
-          });
-        } else {
-          Swal.fire({ icon: "error", title: "Import Error", text: "Could not find valid attendance data rows in the file." });
-        }
-
-      } catch (err) {
-        console.error(err);
-        Swal.fire({ icon: "error", title: "Import Error", text: "Failed to parse Excel file format." });
+          return {
+            _rowKey: `db_${r.id || idx}`,
+            employee_id: empObj.id || r.employee || null,
+            employee_code: String(empObj.balaji_emp_code || ""),
+            hrms_id: String(empObj.hrms_id || ""),
+            employee_name: String(empObj.name || ""),
+            employee_data: empObj,
+            values: mergedVals,
+            overrides: r.overrides || {},
+            override_reason: r.override_reason || "",
+            errors: [],
+          };
+        });
+        setRows(mapped);
+        setHasUnsavedChanges(false);
       }
-    };
-    reader.readAsArrayBuffer(file);
-    e.target.value = ""; // reset input
+    } catch (err) {
+      console.error("Failed to load attendance data:", err);
+    } finally {
+      setLoading(false);
+    }
+  }, [apiRoot, authHeaders, id, payrollMonth]);
+
+  useEffect(() => {
+    fetchCompanyAndBatch();
+  }, [fetchCompanyAndBatch]);
+
+  const recalcRow = useCallback(
+    async (rowIndex, nextValues) => {
+      const targetRow = rows[rowIndex];
+      if (!targetRow) return;
+      try {
+        const res = await fetch(`${apiRoot}/payroll/attendance-batches/calculate-row/`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            company: Number(id),
+            columns: activeColumns,
+            values: nextValues,
+            employee_data: targetRow.employee_data || {},
+            overrides: targetRow.overrides || {},
+          }),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        setRows((prev) =>
+          prev.map((r, i) =>
+            i === rowIndex ? { ...r, values: data.values || nextValues, errors: data.errors || [] } : r
+          )
+        );
+      } catch {
+        // keep local input
+      }
+    },
+    [activeColumns, apiRoot, authHeaders, id, rows]
+  );
+
+  const handleCellChange = (rowIndex, fieldCode, val) => {
+    if (isLockedOrApproved) return;
+    setHasUnsavedChanges(true);
+    const nextValues = { ...(rows[rowIndex]?.values || {}), [fieldCode]: val };
+    setRows((prev) => prev.map((r, i) => (i === rowIndex ? { ...r, values: nextValues } : r)));
+    recalcRow(rowIndex, nextValues);
   };
 
-  // Handle cell edit in table
-  const handleCellChange = (rowId, field, value) => {
-    setAttendanceRows(prev => {
-      return prev.map(row => {
-        if (row.id === rowId) {
-          const target = { ...row, [field]: value };
-          const isCalcField = [
-            "mandays", "ot",
-            "deduction_other", "deduction_shows_tshirt", "deduction_rashan",
-            "deduction_room_rent", "deduction_light_bill", "deduction_lpg", "extra_deductions"
-          ].includes(field);
-          if (isCalcField) {
-            return calculateFormulas(target);
-          }
-          return target;
-        }
-        return row;
-      });
-    });
-  };
-
-  // Add new empty row
-  const handleAddRow = () => {
-    setIsEditing(true);
-    const nextSr = attendanceRows.length + 1;
-    const newRow = calculateFormulas({
-      id: Date.now(),
-      sr_no: nextSr,
-      emp_code: "",
-      emp_name: "",
-      mandays: 0,
-      ot: 0,
-      remark: "",
-      deduction_other: 0,
-      deduction_shows_tshirt: 0,
-      deduction_rashan: 0,
-      deduction_room_rent: 0,
-      deduction_light_bill: 0,
-      deduction_lpg: 0,
-      total_deduction: 0,
-      extra_deductions: 0
-    });
-    setAttendanceRows(prev => [...prev, newRow]);
-  };
-
-  // Delete row (with confirmation and backend sync)
-  const handleDeleteRow = async (rowId) => {
-    const targetRow = attendanceRows.find(r => r.id === rowId);
-    if (!targetRow) return;
-
-    const confirmResult = await Swal.fire({
-      title: "Delete Attendance Row?",
-      text: targetRow.emp_name
-        ? `Are you sure you want to delete the attendance record for "${targetRow.emp_name}"?`
-        : "Are you sure you want to delete this attendance row?",
+  const handleRemoveRow = async (globalIdx, empName) => {
+    const confirm = await Swal.fire({
+      title: "Remove Employee Row?",
+      text: `Remove ${empName || "this employee"} from the ${payrollMonth} attendance sheet?`,
       icon: "warning",
       showCancelButton: true,
-      confirmButtonColor: "#ef4444",
-      cancelButtonColor: "#64748b",
-      confirmButtonText: "Yes, delete it!"
+      confirmButtonColor: "#e11d48",
+      confirmButtonText: "Remove",
     });
+    if (!confirm.isConfirmed) return;
+    setRows((prev) => prev.filter((_, i) => i !== globalIdx));
+    setHasUnsavedChanges(true);
+  };
 
-    if (!confirmResult.isConfirmed) return;
-
-    // If row exists in backend database, delete it from backend immediately
-    if (targetRow.db_id) {
-      try {
-        const res = await fetch(`${BASE_API.replace(/\/$/, "")}/payroll/attendance-records/${targetRow.db_id}/`, {
-          method: "DELETE",
-          headers: {
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-        });
-        if (!res.ok && res.status !== 404) {
-          throw new Error("Failed to delete record from database");
-        }
-      } catch (err) {
-        console.error("Delete row error:", err);
-        Swal.fire({ icon: "error", title: "Delete Failed", text: "Failed to delete record from database." });
+  const handleLookupEmployee = async () => {
+    const ident = empLookupCode.trim();
+    setLookedUpEmp(null);
+    setEmpLookupError("");
+    if (!ident) return;
+    setLookingUpEmp(true);
+    try {
+      const res = await fetch(`${apiRoot}/payroll/attendance-batches/lookup-employee/`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ company: Number(id), identifier: ident }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setEmpLookupError(data.detail || "Employee not found in this company.");
         return;
       }
+      setLookedUpEmp(data.employee);
+    } catch {
+      setEmpLookupError("Unable to search employee.");
+    } finally {
+      setLookingUpEmp(false);
+    }
+  };
+
+  const handleConfirmAddEmployee = async () => {
+    if (!lookedUpEmp) return;
+    const duplicate = rows.some(
+      (r) =>
+        (r.employee_id && r.employee_id === lookedUpEmp.id) ||
+        (lookedUpEmp.balaji_emp_code &&
+          String(r.employee_code).toLowerCase() === String(lookedUpEmp.balaji_emp_code).toLowerCase())
+    );
+    if (duplicate) {
+      Swal.fire("Duplicate Prevented", `${lookedUpEmp.name} is already in this attendance sheet.`, "warning");
+      return;
     }
 
-    setAttendanceRows(prev => {
-      const next = prev.filter(r => r.id !== rowId);
-      if (next.length === 0) {
-        setIsSaved(false);
-        setIsEditing(false);
-      }
-      return next;
+    const res = await fetch(`${apiRoot}/payroll/attendance-batches/calculate-row/`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        company: Number(id),
+        columns: activeColumns,
+        values: {},
+        employee_data: lookedUpEmp,
+      }),
     });
+    const calc = res.ok ? await res.json() : { values: {}, errors: [] };
 
+    setRows((prev) => [
+      ...prev,
+      {
+        _rowKey: `emp_${lookedUpEmp.id}_${Date.now()}`,
+        employee_id: lookedUpEmp.id,
+        employee_code: lookedUpEmp.balaji_emp_code || "",
+        hrms_id: lookedUpEmp.hrms_id || "",
+        employee_name: lookedUpEmp.name || "",
+        employee_data: lookedUpEmp,
+        values: calc.values || {},
+        overrides: {},
+        errors: calc.errors || [],
+      },
+    ]);
+    setHasUnsavedChanges(true);
+    setShowAddEmpModal(false);
+    setEmpLookupCode("");
+    setLookedUpEmp(null);
+  };
+
+  const handleLoadAllEmployees = async () => {
+    if (isLockedOrApproved) return;
+    try {
+      const res = await fetch(`${apiRoot}/payroll/attendance-batches/load-company-employees/`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ company: Number(id) }),
+      });
+      if (!res.ok) throw new Error("Failed to load company employees");
+      const data = await res.json();
+      const emps = data.employees || [];
+      setApplicableEmployeesCount(emps.length);
+      const existingIds = new Set(rows.map((r) => r.employee_id).filter(Boolean));
+      const toAdd = emps.filter((e) => !existingIds.has(e.id));
+
+      if (toAdd.length === 0) {
+        Swal.fire("Up to Date", "All active employees for this company are already loaded.", "info");
+        return;
+      }
+
+      const newRows = toAdd.map((emp) => {
+        const initVals = {};
+        activeColumns.forEach((col) => {
+          const fc = col.field_code;
+          if (col.column_type === "employee_master") {
+            initVals[fc] = resolveEmployeeField(emp, col);
+          } else if (col.column_type === "payroll_result") {
+            initVals[fc] = "Pending Payroll";
+          } else if (col.required || ["text", "date"].includes(col.data_type)) {
+            initVals[fc] = col.default_value && String(col.default_value) !== "0" ? String(col.default_value) : "";
+          } else {
+            initVals[fc] = col.default_value ?? 0;
+          }
+        });
+        return {
+          _rowKey: `emp_${emp.id}`,
+          employee_id: emp.id,
+          employee_code: String(emp.balaji_emp_code || ""),
+          hrms_id: String(emp.hrms_id || ""),
+          employee_name: String(emp.name || ""),
+          employee_data: emp,
+          values: initVals,
+          overrides: {},
+          errors: [],
+        };
+      });
+
+      setRows((prev) => [...prev, ...newRows]);
+      setHasUnsavedChanges(true);
+      Swal.fire({
+        icon: "success",
+        title: `Loaded ${newRows.length} Employees`,
+        timer: 1300,
+        showConfirmButton: false,
+      });
+    } catch (err) {
+      Swal.fire("Error", err.message, "error");
+    }
+  };
+
+  const handleRefreshEmployeeMasterFields = async () => {
+    if (isLockedOrApproved || rows.length === 0) return;
+    try {
+      const res = await fetch(`${apiRoot}/payroll/attendance-batches/load-company-employees/`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ company: Number(id) }),
+      });
+      if (!res.ok) throw new Error("Failed to fetch company employees");
+      const data = await res.json();
+      const emps = data.employees || [];
+      const byId = new Map(emps.map((e) => [e.id, e]));
+      const byCode = new Map(
+        emps.filter((e) => e.balaji_emp_code).map((e) => [String(e.balaji_emp_code).trim().toUpperCase(), e])
+      );
+      const byHrms = new Map(
+        emps.filter((e) => e.hrms_id).map((e) => [String(e.hrms_id).trim().toUpperCase(), e])
+      );
+
+      setRows((prev) =>
+        prev.map((r) => {
+          const emp =
+            (r.employee_id && byId.get(r.employee_id)) ||
+            (r.employee_code && byCode.get(String(r.employee_code).trim().toUpperCase())) ||
+            (r.hrms_id && byHrms.get(String(r.hrms_id).trim().toUpperCase()));
+          if (!emp) return r;
+          const nextVals = { ...(r.values || {}) };
+          activeColumns.forEach((col) => {
+            if (col.column_type === "employee_master") {
+              nextVals[col.field_code] = resolveEmployeeField(emp, col);
+            }
+          });
+          return {
+            ...r,
+            employee_id: emp.id,
+            employee_code: String(emp.balaji_emp_code || ""),
+            hrms_id: String(emp.hrms_id || ""),
+            employee_name: String(emp.name || ""),
+            employee_data: emp,
+            values: nextVals,
+          };
+        })
+      );
+      setHasUnsavedChanges(true);
+      Swal.fire({
+        toast: true,
+        position: "top-end",
+        icon: "success",
+        title: "Employee Master fields refreshed",
+        timer: 1400,
+        showConfirmButton: false,
+      });
+    } catch (err) {
+      Swal.fire("Error", err.message, "error");
+    }
+  };
+
+  const handleInlineIdentifierLookup = async (globalIdx, identifierVal) => {
+    const ident = String(identifierVal || "").trim();
+    if (!ident || isLockedOrApproved) return;
+    try {
+      const res = await fetch(`${apiRoot}/payroll/attendance-batches/lookup-employee/`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ company: Number(id), identifier: ident }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        Swal.fire("Employee Not Found", data.detail || `No employee '${ident}' in this company.`, "warning");
+        return;
+      }
+      const emp = data.employee;
+      const dup = rows.some((r, i) => i !== globalIdx && r.employee_id === emp.id);
+      if (dup) {
+        Swal.fire("Duplicate Prevented", `${emp.name} is already in this sheet.`, "warning");
+        return;
+      }
+      setRows((prev) =>
+        prev.map((r, i) => {
+          if (i !== globalIdx) return r;
+          const nextVals = { ...(r.values || {}) };
+          activeColumns.forEach((col) => {
+            if (col.column_type === "employee_master") {
+              nextVals[col.field_code] = resolveEmployeeField(emp, col);
+            }
+          });
+          return {
+            ...r,
+            employee_id: emp.id,
+            employee_code: String(emp.balaji_emp_code || ""),
+            hrms_id: String(emp.hrms_id || ""),
+            employee_name: String(emp.name || ""),
+            employee_data: emp,
+            values: nextVals,
+          };
+        })
+      );
+      setHasUnsavedChanges(true);
+    } catch {
+      Swal.fire("Error", "Unable to lookup employee.", "error");
+    }
+  };
+
+  const handleExcelFileSelected = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setImportingPreview(true);
+    try {
+      const fd = new FormData();
+      fd.append("company", id);
+      fd.append("payroll_month", payrollMonth);
+      fd.append("file", file);
+      const res = await fetch(`${apiRoot}/payroll/attendance-batches/import-preview/`, {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to parse Excel file");
+      setImportPreview(data);
+    } catch (err) {
+      Swal.fire("Excel Import Error", err.message, "error");
+    } finally {
+      setImportingPreview(false);
+    }
+  };
+
+  const handleConfirmImport = () => {
+    if (!importPreview) return;
+    const matched = importPreview.matched_rows || [];
+    const existingIds = new Set(rows.map((r) => r.employee_id).filter(Boolean));
+    const added = matched
+      .filter((m) => !existingIds.has(m.employee_id))
+      .map((m) => ({
+        _rowKey: `imp_${m.employee_id}_${Date.now()}`,
+        employee_id: m.employee_id,
+        employee_code: m.employee_code,
+        hrms_id: m.hrms_id,
+        employee_name: m.employee_name,
+        employee_data: {
+          id: m.employee_id,
+          balaji_emp_code: m.employee_code,
+          hrms_id: m.hrms_id,
+          name: m.employee_name,
+        },
+        values: m.values,
+        overrides: {},
+        errors: m.errors || [],
+      }));
+
+    setRows((prev) => [...prev, ...added]);
+    setHasUnsavedChanges(true);
+    setImportPreview(null);
     Swal.fire({
       icon: "success",
-      title: "Deleted!",
-      text: "Attendance row deleted successfully.",
-      timer: 1200,
-      showConfirmButton: false
+      title: `Imported ${added.length} Employee Rows`,
+      timer: 1400,
+      showConfirmButton: false,
     });
   };
 
-  // Delete All Records for Current Company & Period
-  const handleDeleteAllRecords = async () => {
-    if (attendanceRows.length === 0) {
-      Swal.fire({
-        icon: "info",
-        title: "No Records",
-        text: "There are no attendance records to delete for this period."
-      });
-      return;
+  const validatePeriod = () => {
+    if (periodStart && periodEnd && periodEnd < periodStart) {
+      Swal.fire("Invalid Billing Period", "Period End Date cannot be earlier than Period Start Date.", "warning");
+      return false;
     }
+    return true;
+  };
 
-    const formattedDate = company?.salary_type === "monthly" ? selectedDate.substring(0, 7) : selectedDate;
-
-    const result = await Swal.fire({
-      title: "Delete All Records?",
-      text: `Are you sure you want to permanently delete all ${attendanceRows.length} attendance record(s) for ${company?.name || "Company"} (${formattedDate})? This action cannot be undone.`,
-      icon: "warning",
-      showCancelButton: true,
-      confirmButtonColor: "#dc2626",
-      cancelButtonColor: "#64748b",
-      confirmButtonText: "Yes, delete all records",
-      cancelButtonText: "Cancel"
-    });
-
-    if (!result.isConfirmed) return;
-
+  const handleSaveDraft = async () => {
+    if (!validatePeriod()) return;
+    setSaving(true);
     try {
-      setSaving(true);
-      const res = await fetch(`${BASE_API.replace(/\/$/, "")}/payroll/attendance-records/delete-all/`, {
+      const res = await fetch(`${apiRoot}/payroll/attendance-batches/save-draft/`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
+        headers: authHeaders,
         body: JSON.stringify({
-          company: parseInt(id),
-          attendance_date: formattedDate,
-        })
+          company: Number(id),
+          payroll_month: payrollMonth,
+          period_start: periodStart || null,
+          period_end: periodEnd || null,
+          records: rows.map((r) => ({
+            employee_id: r.employee_id,
+            emp_code: r.employee_code,
+            hrms_id: r.hrms_id,
+            emp_name: r.employee_name,
+            values: r.values,
+            overrides: r.overrides,
+          })),
+        }),
       });
-
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        // Fallback to bulk-save with empty records array
-        const fallbackRes = await fetch(`${BASE_API.replace(/\/$/, "")}/payroll/attendance-records/bulk-save/`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            company: parseInt(id),
-            attendance_date: formattedDate,
-            records: []
-          })
-        });
-        if (!fallbackRes.ok) throw new Error("Failed to delete attendance records");
+        throw new Error(data.detail || "Validation failed while saving draft.");
       }
-
-      setAttendanceRows([]);
-      setSavedAttendanceRows([]);
-      setPunchingData(null);
-      setSavedPunchingData(null);
-      setLastSavedTimestamp(Date.now());
-      setIsSaved(false);
-      setIsEditing(false);
-      setPage(1);
-
+      setBatch(data.batch);
+      setHasUnsavedChanges(false);
       Swal.fire({
         icon: "success",
-        title: "All Records Deleted!",
-        text: `All attendance records for ${formattedDate} have been deleted.`,
-        confirmButtonColor: "#2563eb",
-        timer: 2000
+        title: "Draft Saved",
+        text: `Saved ${data.saved_count} attendance records.`,
+        timer: 1400,
+        showConfirmButton: false,
       });
     } catch (err) {
-      console.error(err);
-      Swal.fire({ icon: "error", title: "Delete Failed", text: err.message || "An error occurred while deleting records." });
+      Swal.fire("Validation Error", err.message, "error");
     } finally {
       setSaving(false);
     }
   };
 
-  // Handle Click on Yellow Exclamation (Record not present in database)
-  const handleNotPresentClick = async (row) => {
-    const result = await Swal.fire({
-      title: "Employee Record Not Found",
-      html: `
-        <div style="text-align: left; font-size: 13px; line-height: 1.6; color: #334155;">
-          <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 12px; margin-bottom: 12px;">
-            <div style="font-weight: 700; font-size: 14px; color: #92400e; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
-              <span>⚠️</span> <span>Unregistered Employee Record</span>
-            </div>
-            <div style="margin-bottom: 4px;"><strong>Code:</strong> <span style="font-family: monospace; font-weight: 700; color: #1e293b;">${row.emp_code || "—"}</span></div>
-            <div><strong>Name:</strong> <span style="font-weight: 700; color: #1e293b;">${row.emp_name || "—"}</span></div>
-          </div>
-          <p style="margin: 0; color: #475569;">
-            This employee is not registered in the system database.<br/>
-            Would you like to <strong>create a new employee record</strong> or <strong>delete this attendance row</strong>?
-          </p>
-        </div>
-      `,
-      icon: "warning",
-      iconColor: "#f59e0b",
-      showDenyButton: true,
-      showCancelButton: true,
-      confirmButtonText: "Create Record",
-      confirmButtonColor: "#2563eb",
-      denyButtonText: "Delete Row",
-      denyButtonColor: "#dc2626",
-      cancelButtonText: "Cancel",
-      cancelButtonColor: "#64748b"
-    });
-
-    if (result.isConfirmed) {
-      setRegisterInitialData({
-        name: row.emp_name || "",
-        balaji_emp_code: row.emp_code || "",
-        company: company?.id || "",
-        basic: "15525.00",
-        is_unregistered: true
-      });
-      setShowRegisterEmployee(true);
-    } else if (result.isDenied) {
-      handleDeleteRow(row.id);
+  const handleTransition = async (targetStatus) => {
+    if (!validatePeriod()) return;
+    if (hasUnsavedChanges) {
+      Swal.fire("Unsaved Changes", "Please Save Draft before changing the attendance status.", "warning");
+      return;
     }
-  };
-
-  // Save Attendance to Backend Permanently
-  const handleSaveAttendance = async () => {
-    if (attendanceRows.length === 0) {
-      const confirmClear = await Swal.fire({
-        title: "Delete All Attendance Records?",
-        text: "There are no rows in the sheet. Saving will permanently delete all attendance records for this period from the database.",
-        icon: "warning",
-        showCancelButton: true,
-        confirmButtonColor: "#ef4444",
-        cancelButtonColor: "#64748b",
-        confirmButtonText: "Yes, delete all records",
-      });
-      if (!confirmClear.isConfirmed) return;
+    if (!batch?.id) {
+      Swal.fire("Save First", "Please Save Draft before submitting or approving attendance.", "info");
+      return;
     }
-
-    try {
-      setSaving(true);
-      const formattedDate = company?.salary_type === "monthly" ? selectedDate.substring(0, 7) : selectedDate;
-      const payload = {
-        company: parseInt(id),
-        attendance_date: formattedDate,
-        records: attendanceRows.map((r, idx) => ({
-          sr_no: idx + 1,
-          emp_code: r.emp_code,
-          emp_name: r.emp_name,
-          mandays: parseFloat(r.mandays) || 0,
-          ot: parseFloat(r.ot) || 0,
-          extra_days: parseFloat(r.extra_days) || 0,
-          extra_ot: parseFloat(r.extra_ot) || 0,
-          payable_mandays: parseFloat(r.payable_mandays) || 0,
-          payable_ot: parseFloat(r.payable_ot) || 0,
-          remark: r.remark || "",
-          deduction_other: parseFloat(r.deduction_other) || 0,
-          deduction_shows_tshirt: parseFloat(r.deduction_shows_tshirt) || 0,
-          deduction_rashan: parseFloat(r.deduction_rashan) || 0,
-          deduction_room_rent: parseFloat(r.deduction_room_rent) || 0,
-          deduction_light_bill: parseFloat(r.deduction_light_bill) || 0,
-          deduction_lpg: parseFloat(r.deduction_lpg) || 0,
-          total_deduction: parseFloat(r.total_deduction) || 0,
-          extra_deductions: parseFloat(r.extra_deductions) || 0
-        }))
-      };
-
-      const res = await fetch(`${BASE_API.replace(/\/$/, "")}/payroll/attendance-records/bulk-save/`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify(payload)
-      });
-
-      if (!res.ok) throw new Error("Failed to save attendance records");
-
-      await fetchAttendanceRecords();
-      setSavedAttendanceRows(attendanceRows);
-      if (punchingData) setSavedPunchingData(punchingData);
-      setLastSavedTimestamp(Date.now());
-      setIsSaved(attendanceRows.length > 0);
-      setIsEditing(false);
-
-      Swal.fire({
-        icon: "success",
-        title: attendanceRows.length === 0 ? "Attendance & Deduction Cleared!" : "Attendance & Deduction Saved Permanently!",
-        text: attendanceRows.length === 0
-          ? `Deleted all attendance records for ${formattedDate}`
-          : `Saved ${attendanceRows.length} employee records with deductions for ${formattedDate}`,
-        confirmButtonColor: "#2563eb"
-      });
-
-
-    } catch (err) {
-      console.error(err);
-      Swal.fire({ icon: "error", title: "Save Failed", text: err.message || "An error occurred while saving." });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  // Totals calculations
-  const totals = useMemo(() => {
-    return attendanceRows.reduce((acc, r) => {
-      acc.mandays += parseFloat(r.mandays) || 0;
-      acc.ot += parseFloat(r.ot) || 0;
-      acc.extra_days += parseFloat(r.extra_days) || 0;
-      acc.extra_ot += parseFloat(r.extra_ot) || 0;
-      acc.payable_mandays += parseFloat(r.payable_mandays) || 0;
-      acc.payable_ot += parseFloat(r.payable_ot) || 0;
-      acc.deduction_other += parseFloat(r.deduction_other) || 0;
-      acc.deduction_shows_tshirt += parseFloat(r.deduction_shows_tshirt) || 0;
-      acc.deduction_rashan += parseFloat(r.deduction_rashan) || 0;
-      acc.deduction_room_rent += parseFloat(r.deduction_room_rent) || 0;
-      acc.deduction_light_bill += parseFloat(r.deduction_light_bill) || 0;
-      acc.deduction_lpg += parseFloat(r.deduction_lpg) || 0;
-      acc.total_deduction += parseFloat(r.total_deduction) || 0;
-      acc.extra_deductions += parseFloat(r.extra_deductions) || 0;
-      return acc;
-    }, {
-      mandays: 0,
-      ot: 0,
-      extra_days: 0,
-      extra_ot: 0,
-      payable_mandays: 0,
-      payable_ot: 0,
-      deduction_other: 0,
-      deduction_shows_tshirt: 0,
-      deduction_rashan: 0,
-      deduction_room_rent: 0,
-      deduction_light_bill: 0,
-      deduction_lpg: 0,
-      total_deduction: 0,
-      extra_deductions: 0
-    });
-  }, [attendanceRows]);
-
-  // Download / Export Attendance Sheet to Excel
-  const handleExportAttendance = () => {
-    if (attendanceRows.length === 0) {
-      Swal.fire({ icon: "warning", title: "No Data", text: "There are no attendance records to export." });
+    if (targetStatus === "submitted" && rows.some((r) => getRowStatus(r) !== "completed")) {
+      Swal.fire("Incomplete Records", "All loaded rows must be valid and complete before submitting.", "warning");
       return;
     }
 
-    // Format Month name cleanly e.g., "June 2026"
-    let monthYearStr = selectedDate;
-    try {
-      const parts = selectedDate.split("-");
-      if (parts.length >= 2) {
-        const yearNum = parts[0];
-        const monthNum = parseInt(parts[1], 10) - 1;
-        const d = new Date(yearNum, monthNum, 1);
-        monthYearStr = d.toLocaleString("en-US", { month: "long", year: "numeric" });
-      }
-    } catch {
-      monthYearStr = selectedDate;
+    let reason = "";
+    if (isLockedOrApproved && targetStatus === "draft") {
+      const prompt = await Swal.fire({
+        title: "Reopen for Authorized Revision",
+        input: "text",
+        inputLabel: "Authorization Reason (Required)",
+        inputPlaceholder: "Enter reason for reopening...",
+        showCancelButton: true,
+        inputValidator: (v) => (!v || !v.trim() ? "Reason is required" : null),
+      });
+      if (!prompt.isConfirmed) return;
+      reason = prompt.value;
     }
 
-    const companyName = company?.name || "Company";
-
-    // Build Formal Excel Sheet with Header Banner
-    const sheetData = [
-      [`ATTENDANCE & DEDUCTION SHEET — ${companyName.toUpperCase()}`],
-      [`Period: ${monthYearStr}`],
-      [],
-      [
-        "SR.NO",
-        "EMPLOYEE CODE",
-        "EMPLOYEE NAME",
-        "MANDAY",
-        "OT",
-        "EXTRA DAY",
-        "EXTRA OT",
-        "PAYABLE MANDAYS",
-        "PAYABLE OT",
-        "REMARK",
-        "OTHER DED",
-        "SHOWS & TSHIRT",
-        "RASHAN",
-        "ROOM RENT",
-        "LIGHT BILL",
-        "LPG",
-        "TOTAL DEDUCTION",
-        "EXTRA DEDUCTIONS"
-      ],
-      ...attendanceRows.map((r, idx) => [
-        idx + 1,
-        r.emp_code || "",
-        r.emp_name || "",
-        r.mandays,
-        r.ot,
-        r.extra_days,
-        r.extra_ot,
-        r.payable_mandays,
-        r.payable_ot,
-        r.remark || "",
-        r.deduction_other || 0,
-        r.deduction_shows_tshirt || 0,
-        r.deduction_rashan || 0,
-        r.deduction_room_rent || 0,
-        r.deduction_light_bill || 0,
-        r.deduction_lpg || 0,
-        r.total_deduction || 0,
-        r.extra_deductions || 0
-      ]),
-      [
-        "TOTAL",
-        "",
-        "",
-        totals.mandays,
-        totals.ot,
-        totals.extra_days,
-        totals.extra_ot,
-        totals.payable_mandays,
-        totals.payable_ot,
-        "",
-        totals.deduction_other,
-        totals.deduction_shows_tshirt,
-        totals.deduction_rashan,
-        totals.deduction_room_rent,
-        totals.deduction_light_bill,
-        totals.deduction_lpg,
-        totals.total_deduction,
-        totals.extra_deductions
-      ]
-    ];
-
-    const worksheet = XLSX.utils.aoa_to_sheet(sheetData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Attendance & Deduction");
-
-    // Filename format: e.g., "June 2026 BALAJI RENEW INFRATECH LLP Attendance & Deduction.xlsx"
-    const safeCompName = companyName.replace(/[\\/:*?"<>|]/g, "_");
-    const fileName = `${monthYearStr} ${safeCompName} Attendance & Deduction.xlsx`;
-
-    XLSX.writeFile(workbook, fileName);
+    try {
+      const res = await fetch(`${apiRoot}/payroll/attendance-batches/${batch.id}/transition/`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ status: targetStatus, reason }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to update batch status");
+      setBatch(data);
+      Swal.fire({
+        icon: "success",
+        title: `Batch ${targetStatus.toUpperCase()}`,
+        timer: 1300,
+        showConfirmButton: false,
+      });
+    } catch (err) {
+      Swal.fire("Error", err.message, "error");
+    }
   };
+
+  const handleDownloadTemplate = async () => {
+    try {
+      const res = await fetch(`${apiRoot}/payroll/attendance-batches/export-template/?company=${id}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error("Failed to download template");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${company?.name || "Company"}_Attendance_Template.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      Swal.fire("Error", err.message, "error");
+    }
+  };
+
+  const handleDownloadSheet = async () => {
+    try {
+      const res = await fetch(`${apiRoot}/payroll/attendance-batches/export-sheet/`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          company: Number(id),
+          payroll_month: payrollMonth,
+          records: rows.map((r) => ({ values: r.values })),
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to export attendance sheet");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${company?.name || "Company"}_Attendance_${payrollMonth}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      Swal.fire("Error", err.message, "error");
+    }
+  };
+
+  const filteredRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (rowStatusFilter !== "all" && getRowStatus(r) !== rowStatusFilter) return false;
+      if (!q) return true;
+      return (
+        String(r.employee_name || "").toLowerCase().includes(q) ||
+        String(r.employee_code || "").toLowerCase().includes(q) ||
+        String(r.hrms_id || "").toLowerCase().includes(q)
+      );
+    });
+  }, [getRowStatus, rowStatusFilter, rows, searchQuery]);
+
+  // Dynamic Totals Footer across filtered rows (never sum Employee Master or Text/Date columns!)
+  const columnTotals = useMemo(() => {
+    const totals = {};
+    activeColumns.forEach((col) => {
+      if (
+        ["integer", "decimal", "currency"].includes(col.data_type) &&
+        !["auto_number", "payroll_result", "employee_master"].includes(col.column_type)
+      ) {
+        let sum = 0;
+        let hasVal = false;
+        filteredRows.forEach((r) => {
+          const n = parseFloat(r.values?.[col.field_code]);
+          if (!isNaN(n)) {
+            sum += n;
+            hasVal = true;
+          }
+        });
+        if (hasVal) totals[col.field_code] = Math.round(sum * 100) / 100;
+      }
+    });
+    return totals;
+  }, [activeColumns, filteredRows]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const paginatedRows = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredRows.slice(start, start + pageSize);
+  }, [filteredRows, page]);
+
+  const statusBadgeClass = {
+    draft: "bg-slate-100 text-slate-700 border-slate-300",
+    submitted: "bg-amber-100 text-amber-800 border-amber-300",
+    approved: "bg-emerald-100 text-emerald-800 border-emerald-300",
+    locked: "bg-purple-100 text-purple-800 border-purple-300",
+  }[batch?.status || "draft"];
+
+  const kpiCards = [
+    { label: "Applicable Employees", value: kpiMetrics.applicable, icon: Users, tone: "navy" },
+    { label: "Attendance Completed", value: kpiMetrics.completed, icon: CalendarCheck, tone: "green" },
+    { label: "Pending Attendance", value: kpiMetrics.pending, icon: Clock, tone: kpiMetrics.pending > 0 ? "amber" : "green" },
+    { label: "Total Paid Days", value: kpiMetrics.hasPaidDays ? kpiMetrics.totalPaidDays : "N/A", icon: CheckCircle2, tone: "blue" },
+    { label: "Total OT Hours", value: kpiMetrics.hasOt ? kpiMetrics.totalOtHours : "Not Applicable", icon: Clock, tone: "blue" },
+    { label: "Total Deductions", value: `₹${kpiMetrics.totalDeductions.toLocaleString("en-IN")}`, icon: IndianRupee, tone: "navy" },
+  ];
 
   return (
-    <Base
-      title={
-        showRegisterEmployee
-          ? `${company?.name || "Company"} — Register Employee`
-          : (company ? `${company.name} - Attendance & Deduction` : "Company Attendance & Deduction")
-      }
-    >
-      {showRegisterEmployee ? (
-        <div className="p-4">
-          <RegisterEmployee
-            onBack={() => {
-              setShowRegisterEmployee(false);
-              setRegisterInitialData(null);
-            }}
-            onSuccess={() => {
-              setShowRegisterEmployee(false);
-              setRegisterInitialData(null);
-              fetchDbEmployees();
-              Swal.fire({
-                icon: "success",
-                title: "Employee Registered!",
-                text: "The employee has been registered successfully. The attendance row is now verified in the system.",
-                timer: 2000,
-                showConfirmButton: false
-              });
-            }}
-            baseApi={BASE_API}
-            token={token}
-            initialData={registerInitialData}
-            hideBreadcrumb={true}
-          />
-        </div>
-      ) : (
-        <div className="p-4 space-y-4">
-
-          {/* Header Action Bar with Period Info, Date Picker, Import, Export & Save Buttons */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-500">Period:</span>
-              <span className="px-2.5 py-1 bg-blue-50 text-blue-700 border border-blue-200 rounded-md text-xs font-bold">
-                {company?.salary_type === "monthly" ? selectedDate.substring(0, 7) : selectedDate}
-              </span>
-              <span className="text-xs text-slate-400 font-medium">({attendanceRows.length} employees)</span>
-            </div>
-
-            {/* Action Bar */}
-            <div className="flex flex-wrap items-center gap-3">
-
-
-              {/* Date/Month Picker */}
-              <div className="flex items-center space-x-2 bg-white p-1.5 rounded-lg border border-slate-200 shadow-2xs">
-                <label htmlFor="attendance-date" className="text-xs font-semibold text-slate-600">
-                  {company?.salary_type === "monthly" ? "Select Month:" : "Select Date:"}
-                </label>
-                <input
-                  type={company?.salary_type === "monthly" ? "month" : "date"}
-                  id="attendance-date"
-                  value={company?.salary_type === "monthly" ? selectedDate.substring(0, 7) : selectedDate}
-                  onChange={(e) => setSelectedDate(company?.salary_type === "monthly" ? e.target.value + "-01" : e.target.value)}
-                  className="bg-slate-50 border border-slate-300 text-slate-700 text-xs rounded-md focus:ring-blue-500 focus:border-blue-500 block px-2.5 py-1.5 outline-none font-medium"
-                />
-              </div>
-
-              {/* Import Excel Button */}
-              <label className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-lg cursor-pointer transition-colors shadow-2xs">
-                <Upload className="w-4 h-4 text-sky-400" />
-                <span>Import Sheet</span>
-                <input
-                  type="file"
-                  accept=".csv, .xlsx, .xls"
-                  onChange={handleFileImport}
-                  className="hidden"
-                />
-              </label>
-
-              {/* Download / Export Excel Button */}
+    <Base title={null}>
+      <div className="space-y-4">
+        {/* 1. Dedicated Page Header (Full Company Name, Status, Version, Count) */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-3.5 sm:p-4 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
               <button
                 type="button"
-                onClick={handleExportAttendance}
-                disabled={attendanceRows.length === 0}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg transition-colors shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Download Attendance Sheet as Excel"
+                onClick={() => navigate("/attendance")}
+                className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer shrink-0 mt-0.5"
+                title="Back to Attendance Companies"
               >
-                <Download className="w-4 h-4 text-emerald-200" />
-                <span>Download Sheet</span>
+                <ArrowLeft className="w-4 h-4" />
               </button>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Building className="w-4 h-4 text-blue-600 shrink-0" />
+                  <h1 className="text-base sm:text-lg font-bold text-slate-900 break-words leading-snug">
+                    {loading ? "Loading..." : company?.name || "Company"}
+                  </h1>
+                </div>
+                <p className="text-xs font-semibold text-slate-600 mt-0.5">
+                  Attendance &amp; Deduction
+                </p>
+              </div>
+            </div>
 
-              {/* Edit / Save Toggle Buttons */}
-              {isSaved && !isEditing ? (
-                <button
-                  type="button"
-                  onClick={() => setIsEditing(true)}
-                  className="flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold rounded-lg transition-colors shadow-2xs"
-                >
-                  <Edit3 className="w-4 h-4" />
-                  <span>Edit Attendance</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleSaveAttendance}
-                  disabled={saving}
-                  className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg transition-colors shadow-2xs disabled:opacity-50"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{saving ? "Saving..." : "Save Attendance"}</span>
-                </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border uppercase ${statusBadgeClass}`}>
+                {batch?.status || "draft"}
+              </span>
+              <span className="px-2.5 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-semibold">
+                Template v{batch?.template_version || 1}
+              </span>
+              <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold">
+                {rows.length} Employees
+              </span>
+              {hasUnsavedChanges && (
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold">
+                  Unsaved Changes
+                </span>
               )}
             </div>
           </div>
 
-          {/* Analytics Section: Weekly Working Bar Graph & Deductions Pie Chart (Saved Attendance) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-            <div className="lg:col-span-7">
-              <WeeklyWorkingBargraph
-                company={company}
-                selectedDate={selectedDate}
-                attendanceRows={savedAttendanceRows}
-                punchingData={savedPunchingData}
-                lastSavedTimestamp={lastSavedTimestamp}
+          {isLockedOrApproved && (
+            <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              <span>
+                This attendance sheet is <strong>{batch?.status?.toUpperCase()}</strong> and read-only. Use{" "}
+                <strong>Authorized Revision</strong> to reopen for edits.
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* 2. Responsive Payroll Period Filter Section */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-3.5 sm:p-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="min-w-0">
+              <label className="block font-semibold text-slate-600 mb-1">Payroll Month</label>
+              <input
+                type="month"
+                value={payrollMonth}
+                onChange={(e) => {
+                  setPayrollMonth(e.target.value);
+                  setPage(1);
+                }}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-800 font-medium outline-none focus:border-blue-500"
               />
             </div>
-            <div className="lg:col-span-5">
-              <DeductionsPieChart
-                company={company}
-                selectedDate={selectedDate}
-                attendanceRows={savedAttendanceRows}
-                lastSavedTimestamp={lastSavedTimestamp}
+            <div className="min-w-0">
+              <label className="block font-semibold text-slate-600 mb-1">Period Start</label>
+              <input
+                type="date"
+                value={periodStart}
+                onChange={(e) => {
+                  setPeriodStart(e.target.value);
+                  setHasUnsavedChanges(true);
+                }}
+                disabled={isLockedOrApproved}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-800 font-medium outline-none focus:border-blue-500 disabled:bg-slate-50"
+              />
+            </div>
+            <div className="min-w-0">
+              <label className="block font-semibold text-slate-600 mb-1">Period End</label>
+              <input
+                type="date"
+                value={periodEnd}
+                onChange={(e) => {
+                  setPeriodEnd(e.target.value);
+                  setHasUnsavedChanges(true);
+                }}
+                disabled={isLockedOrApproved}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-800 font-medium outline-none focus:border-blue-500 disabled:bg-slate-50"
               />
             </div>
           </div>
+        </div>
 
-          {/* Content area: Interactive Attendance Table matching screenshot style */}
-          <div className="bg-white rounded-xl shadow-xs border border-gray-300 overflow-hidden space-y-0">
-            <div className="p-4 flex items-center justify-between border-b border-slate-200">
-              <div>
-                <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                  <Building className="w-5 h-5 text-blue-600" />
-                  {company?.name} — Attendance & Deduction Sheet
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Attendance & Deduction for period: <span className="font-semibold text-slate-700">{company?.salary_type === "monthly" ? selectedDate.substring(0, 7) : selectedDate}</span>
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleDeleteAllRecords}
-                  disabled={attendanceRows.length === 0 || saving}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 text-rose-600 hover:bg-rose-100 font-semibold text-xs rounded-md transition-colors border border-rose-200 shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="Delete all attendance records for this period"
+        {/* 3. Attendance KPI Cards + Completion Progress */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-3.5 space-y-3">
+          <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">
+            {kpiCards.map((k) => {
+              const Icon = k.icon;
+              const isNavy = k.tone === "navy";
+              return (
+                <div
+                  key={k.label}
+                  className={`rounded-lg p-3 border flex items-center justify-between gap-2 min-w-0 ${isNavy ? "bg-slate-900 border-slate-800 text-white" : "bg-slate-50/60 border-slate-200 text-slate-900"
+                    }`}
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete All Records</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleAddRow}
-                  className="flex items-center gap-1 px-3 py-1.5 bg-blue-50 text-blue-600 hover:bg-blue-100 font-semibold text-xs rounded-md transition-colors border border-blue-200 shadow-2xs"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Row</span>
-                </button>
-              </div>
+                  <div className="min-w-0">
+                    <div className={`text-[10.5px] font-semibold truncate ${isNavy ? "text-slate-300" : "text-slate-500"}`}>
+                      {k.label}
+                    </div>
+                    <div className="text-base sm:text-lg font-extrabold mt-0.5 truncate">{k.value}</div>
+                  </div>
+                  <Icon className={`w-4 h-4 shrink-0 ${isNavy ? "text-blue-400" : "text-blue-600"}`} />
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-3 text-xs">
+            <span className="font-semibold text-slate-600 whitespace-nowrap">
+              Completion: <strong className="text-slate-900">{kpiMetrics.completionPct}%</strong>
+            </span>
+            <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${kpiMetrics.completionPct >= 100 ? "bg-emerald-600" : "bg-blue-600"
+                  }`}
+                style={{ width: `${Math.min(100, kpiMetrics.completionPct)}%` }}
+              />
             </div>
+          </div>
+        </div>
 
-            {loading ? (
-              <div className="flex justify-center items-center h-48">
-                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-              </div>
-            ) : attendanceRows.length === 0 ? (
-              <div className="text-center py-12 bg-slate-50 border-t border-slate-200 space-y-3">
-                <Building className="w-10 h-10 mx-auto text-slate-300" />
-                <p className="text-sm text-slate-600">
-                  Attendance & Deduction records will be shown here for company <strong className="text-slate-800">{company?.name || "Company"}</strong>.
-                </p>
-                <p className="text-xs text-slate-400">
-                  Click <strong>"Import Sheet"</strong> to upload an Excel file or click <strong>"Add Row"</strong> to enter details manually.
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="overflow-x-auto custom-scrollbar">
-                  <table className="min-w-[1600px] w-full text-left text-xs whitespace-nowrap">
-                    <thead className="bg-[#eef1f6] border-b border-slate-300">
-                      <tr>
-                        <th rowSpan={2} className="py-3 px-3 text-center font-bold text-slate-700 uppercase tracking-wider text-[11px] w-12 border-r border-slate-200">SR.NO</th>
-                        <th rowSpan={2} className="py-3 px-3 text-left font-bold text-slate-700 uppercase tracking-wider text-[11px] min-w-[120px] border-r border-slate-200">EMPLOYEE CODE</th>
-                        <th rowSpan={2} className="py-3 px-3 text-left font-bold text-slate-700 uppercase tracking-wider text-[11px] min-w-[200px] border-r border-slate-200">EMPLOYEE NAME</th>
-                        <th rowSpan={2} className="py-3 px-3 text-right font-bold text-slate-700 uppercase tracking-wider text-[11px] w-20 border-r border-slate-200">MANDAY</th>
-                        <th rowSpan={2} className="py-3 px-3 text-right font-bold text-slate-700 uppercase tracking-wider text-[11px] w-20 border-r border-slate-200">OT</th>
-                        <th rowSpan={2} className="py-3 px-3 text-right font-bold text-slate-700 uppercase tracking-wider text-[11px] w-20 border-r border-slate-200">EXTRA DAY</th>
-                        <th rowSpan={2} className="py-3 px-3 text-right font-bold text-slate-700 uppercase tracking-wider text-[11px] w-20 border-r border-slate-200">EXTRA OT</th>
-                        <th rowSpan={2} className="py-3 px-3 text-right font-bold text-slate-700 uppercase tracking-wider text-[11px] w-24 border-r border-slate-200">PAYABLE MANDAYS</th>
-                        <th rowSpan={2} className="py-3 px-3 text-right font-bold text-slate-700 uppercase tracking-wider text-[11px] w-20 border-r border-slate-200">PAYABLE OT</th>
-                        <th rowSpan={2} className="py-3 px-3 text-left font-bold text-slate-700 uppercase tracking-wider text-[11px] min-w-[120px] border-r border-slate-200">REMARK</th>
-                        <th colSpan={8} className="py-2 px-3 text-center font-bold text-rose-800 bg-rose-50 border-b border-rose-200 uppercase tracking-wider text-[11px] border-r border-slate-200">
-                          ADD DEDUCTION
-                        </th>
-                        <th rowSpan={2} className="py-3 px-2 text-center font-bold text-slate-700 uppercase tracking-wider text-[11px] w-12">ACTION</th>
-                      </tr>
-                      <tr className="bg-rose-50/50 border-b border-slate-300">
-                        <th className="py-2 px-2.5 text-right font-semibold text-rose-900 uppercase text-[10px] min-w-[75px] border-r border-rose-100">Other</th>
-                        <th className="py-2 px-2.5 text-right font-semibold text-rose-900 uppercase text-[10px] min-w-[95px] border-r border-rose-100">Shows & Tshirt</th>
-                        <th className="py-2 px-2.5 text-right font-semibold text-rose-900 uppercase text-[10px] min-w-[75px] border-r border-rose-100">Rashan</th>
-                        <th className="py-2 px-2.5 text-right font-semibold text-rose-900 uppercase text-[10px] min-w-[85px] border-r border-rose-100">Room Rent</th>
-                        <th className="py-2 px-2.5 text-right font-semibold text-rose-900 uppercase text-[10px] min-w-[80px] border-r border-rose-100">Light Bill</th>
-                        <th className="py-2 px-2.5 text-right font-semibold text-rose-900 uppercase text-[10px] min-w-[75px] border-r border-rose-100">LPG</th>
-                        <th className="py-2 px-2.5 text-right font-bold text-red-900 bg-rose-100/80 uppercase text-[10px] min-w-[95px] border-r border-rose-100">Total Deduction</th>
-                        <th className="py-2 px-2.5 text-right font-semibold text-rose-900 uppercase text-[10px] min-w-[95px] border-r border-slate-200">Extra Deductions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 bg-white">
-                      {paginatedRows.map((row, idx) => {
-                        const actualIdx = (page - 1) * pageSize + idx;
-                        const isPresent = checkEmployeePresence(row.emp_code, row.emp_name);
-                        return (
-                          <tr key={row.id || actualIdx} className={`transition-colors ${!isPresent ? "bg-amber-50/40 hover:bg-amber-50/70" : "hover:bg-slate-50/80"}`}>
-                            <td className="py-3 px-4 text-center font-medium text-slate-500">
-                              {actualIdx + 1}
-                            </td>
-                            <td className="py-2 px-3">
-                              {isEditing ? (
-                                <input
-                                  type="text"
-                                  value={row.emp_code}
-                                  onChange={(e) => handleCellChange(row.id, "emp_code", e.target.value)}
-                                  className="w-full px-2 py-1 bg-transparent border border-slate-300 focus:border-blue-500 focus:bg-white rounded outline-none font-mono font-medium text-slate-800"
-                                  placeholder="e.g. BI01"
-                                />
-                              ) : (
-                                <span className="font-mono font-medium text-slate-800 px-2 py-1 inline-block">{row.emp_code || "—"}</span>
-                              )}
-                            </td>
-                            <td className="py-2 px-3">
-                              <div className="flex items-center justify-between gap-2 min-w-[220px]">
-                                {isEditing ? (
-                                  <input
-                                    type="text"
-                                    value={row.emp_name}
-                                    onChange={(e) => handleCellChange(row.id, "emp_name", e.target.value)}
-                                    className="w-full px-2 py-1 bg-transparent border border-slate-300 focus:border-blue-500 focus:bg-white rounded outline-none font-semibold text-slate-800"
-                                    placeholder="Full Name"
-                                  />
-                                ) : (
-                                  <span className="font-semibold text-slate-800 px-2 py-1 inline-block">{row.emp_name || "—"}</span>
-                                )}
-                                {!isPresent && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleNotPresentClick(row)}
-                                    title="Employee not registered in system! Click to create record or delete row"
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100/90 hover:bg-amber-200 border border-amber-300 text-amber-800 transition-all cursor-pointer shadow-2xs group flex-shrink-0"
-                                  >
-                                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 animate-pulse group-hover:scale-110 transition-transform flex-shrink-0" />
-                                    <span className="text-[10px] font-bold">Unregistered</span>
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                            <td className="py-2 px-3 text-right">
-                              {isEditing ? (
-                                <input
-                                  type="number"
-                                  step="0.5"
-                                  value={row.mandays}
-                                  onChange={(e) => handleCellChange(row.id, "mandays", e.target.value)}
-                                  className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded font-semibold text-slate-900 focus:ring-2 focus:ring-blue-500 outline-none text-right"
-                                />
-                              ) : (
-                                <span className="font-semibold text-slate-900 px-2 py-1 inline-block">{row.mandays}</span>
-                              )}
-                            </td>
-                            <td className="py-2 px-3 text-right">
-                              {isEditing ? (
-                                <input
-                                  type="number"
-                                  step="0.5"
-                                  value={row.ot}
-                                  onChange={(e) => handleCellChange(row.id, "ot", e.target.value)}
-                                  className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded font-semibold text-slate-900 focus:ring-2 focus:ring-blue-500 outline-none text-right"
-                                />
-                              ) : (
-                                <span className="font-semibold text-slate-900 px-2 py-1 inline-block">{row.ot}</span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4 text-right font-medium text-slate-600">
-                              {row.extra_days}
-                            </td>
-                            <td className="py-3 px-4 text-right font-medium text-slate-600">
-                              {row.extra_ot}
-                            </td>
-                            <td className="py-3 px-4 text-right font-bold text-emerald-700 bg-emerald-50/30">
-                              {row.payable_mandays}
-                            </td>
-                            <td className="py-3 px-4 text-right font-bold text-emerald-700 bg-emerald-50/30">
-                              {row.payable_ot}
-                            </td>
-                            <td className="py-2 px-3">
-                              {isEditing ? (
-                                <input
-                                  type="text"
-                                  value={row.remark}
-                                  onChange={(e) => handleCellChange(row.id, "remark", e.target.value)}
-                                  className="w-full px-2 py-1 bg-transparent border border-slate-300 focus:border-blue-500 focus:bg-white rounded outline-none text-slate-600"
-                                  placeholder="Add remark..."
-                                />
-                              ) : (
-                                <span className="text-slate-600 px-2 py-1 inline-block">{row.remark || "—"}</span>
-                              )}
-                            </td>
+        {/* 4. Smart Action Toolbar (State-Aware) */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <input ref={fileInputRef} type="file" accept=".xlsx,.xlsm" onChange={handleExcelFileSelected} className="hidden" />
+            <ResponsiveActionBar
+              actions={[
+                {
+                  id: "add_emp",
+                  label: "Add Employee",
+                  icon: <Plus className="w-3.5 h-3.5" />,
+                  primary: true,
+                  hidden: isLockedOrApproved,
+                  onClick: () => {
+                    setEmpLookupCode("");
+                    setLookedUpEmp(null);
+                    setEmpLookupError("");
+                    setShowAddEmpModal(true);
+                  },
+                  className: "inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-xs font-semibold cursor-pointer",
+                },
+                {
+                  id: "load_all",
+                  label: "Load All Applicable",
+                  icon: <Users className="w-3.5 h-3.5" />,
+                  hidden: isLockedOrApproved,
+                  onClick: handleLoadAllEmployees,
+                  className: "inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-md text-xs font-semibold cursor-pointer",
+                },
+                {
+                  id: "refresh_emp",
+                  label: "Refresh Employee Data",
+                  icon: <Users className="w-3.5 h-3.5" />,
+                  hidden: isLockedOrApproved,
+                  disabled: rows.length === 0,
+                  onClick: handleRefreshEmployeeMasterFields,
+                  title: "Refresh Employee Master mapped columns without clearing attendance inputs",
+                  className: "inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-md text-xs font-semibold cursor-pointer disabled:opacity-40",
+                },
+                {
+                  id: "upload_excel",
+                  label: importingPreview ? "Parsing..." : "Upload Excel",
+                  icon: <Upload className="w-3.5 h-3.5" />,
+                  hidden: isLockedOrApproved,
+                  disabled: importingPreview,
+                  onClick: () => fileInputRef.current?.click(),
+                  className: "inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-xs font-semibold cursor-pointer disabled:opacity-40",
+                },
+                {
+                  id: "download_sheet",
+                  label: "Download Sheet",
+                  icon: <Download className="w-3.5 h-3.5" />,
+                  primary: isLockedOrApproved,
+                  onClick: handleDownloadSheet,
+                  className: isLockedOrApproved
+                    ? "inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-xs font-semibold cursor-pointer"
+                    : "inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-md text-xs font-semibold cursor-pointer",
+                },
+                {
+                  id: "download_template",
+                  label: "Download Template",
+                  icon: <FileSpreadsheet className="w-3.5 h-3.5" />,
+                  onClick: handleDownloadTemplate,
+                  className: "inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-md text-xs font-semibold cursor-pointer",
+                },
+              ]}
+            />
+          </div>
 
-                            {/* Deduction: Other */}
-                            <td className="py-2 px-2 text-right bg-rose-50/20">
-                              {isEditing ? (
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={row.deduction_other ?? 0}
-                                  onChange={(e) => handleCellChange(row.id, "deduction_other", e.target.value)}
-                                  className="w-full px-1.5 py-1 bg-white border border-rose-200 rounded font-medium text-slate-800 text-right text-xs focus:ring-1 focus:ring-rose-500 outline-none"
-                                />
-                              ) : (
-                                <span className="text-slate-700 px-1 py-1 inline-block">{row.deduction_other || 0}</span>
-                              )}
-                            </td>
-
-                            {/* Deduction: Shows & Tshirt */}
-                            <td className="py-2 px-2 text-right bg-rose-50/20">
-                              {isEditing ? (
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={row.deduction_shows_tshirt ?? 0}
-                                  onChange={(e) => handleCellChange(row.id, "deduction_shows_tshirt", e.target.value)}
-                                  className="w-full px-1.5 py-1 bg-white border border-rose-200 rounded font-medium text-slate-800 text-right text-xs focus:ring-1 focus:ring-rose-500 outline-none"
-                                />
-                              ) : (
-                                <span className="text-slate-700 px-1 py-1 inline-block">{row.deduction_shows_tshirt || 0}</span>
-                              )}
-                            </td>
-
-                            {/* Deduction: Rashan */}
-                            <td className="py-2 px-2 text-right bg-rose-50/20">
-                              {isEditing ? (
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={row.deduction_rashan ?? 0}
-                                  onChange={(e) => handleCellChange(row.id, "deduction_rashan", e.target.value)}
-                                  className="w-full px-1.5 py-1 bg-white border border-rose-200 rounded font-medium text-slate-800 text-right text-xs focus:ring-1 focus:ring-rose-500 outline-none"
-                                />
-                              ) : (
-                                <span className="text-slate-700 px-1 py-1 inline-block">{row.deduction_rashan || 0}</span>
-                              )}
-                            </td>
-
-                            {/* Deduction: Room Rent */}
-                            <td className="py-2 px-2 text-right bg-rose-50/20">
-                              {isEditing ? (
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={row.deduction_room_rent ?? 0}
-                                  onChange={(e) => handleCellChange(row.id, "deduction_room_rent", e.target.value)}
-                                  className="w-full px-1.5 py-1 bg-white border border-rose-200 rounded font-medium text-slate-800 text-right text-xs focus:ring-1 focus:ring-rose-500 outline-none"
-                                />
-                              ) : (
-                                <span className="text-slate-700 px-1 py-1 inline-block">{row.deduction_room_rent || 0}</span>
-                              )}
-                            </td>
-
-                            {/* Deduction: Light Bill */}
-                            <td className="py-2 px-2 text-right bg-rose-50/20">
-                              {isEditing ? (
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={row.deduction_light_bill ?? 0}
-                                  onChange={(e) => handleCellChange(row.id, "deduction_light_bill", e.target.value)}
-                                  className="w-full px-1.5 py-1 bg-white border border-rose-200 rounded font-medium text-slate-800 text-right text-xs focus:ring-1 focus:ring-rose-500 outline-none"
-                                />
-                              ) : (
-                                <span className="text-slate-700 px-1 py-1 inline-block">{row.deduction_light_bill || 0}</span>
-                              )}
-                            </td>
-
-                            {/* Deduction: LPG */}
-                            <td className="py-2 px-2 text-right bg-rose-50/20">
-                              {isEditing ? (
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={row.deduction_lpg ?? 0}
-                                  onChange={(e) => handleCellChange(row.id, "deduction_lpg", e.target.value)}
-                                  className="w-full px-1.5 py-1 bg-white border border-rose-200 rounded font-medium text-slate-800 text-right text-xs focus:ring-1 focus:ring-rose-500 outline-none"
-                                />
-                              ) : (
-                                <span className="text-slate-700 px-1 py-1 inline-block">{row.deduction_lpg || 0}</span>
-                              )}
-                            </td>
-
-                            {/* Total Deduction (Auto Calculated) */}
-                            <td className="py-2 px-2.5 text-right font-bold text-red-900 bg-rose-100/60 border-r border-rose-100">
-                              {row.total_deduction || 0}
-                            </td>
-
-                            {/* Extra Deductions */}
-                            <td className="py-2 px-2 text-right bg-rose-50/20 border-r border-slate-200">
-                              {isEditing ? (
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={row.extra_deductions ?? 0}
-                                  onChange={(e) => handleCellChange(row.id, "extra_deductions", e.target.value)}
-                                  className="w-full px-1.5 py-1 bg-white border border-rose-200 rounded font-medium text-slate-800 text-right text-xs focus:ring-1 focus:ring-rose-500 outline-none"
-                                />
-                              ) : (
-                                <span className="text-slate-700 px-1 py-1 inline-block">{row.extra_deductions || 0}</span>
-                              )}
-                            </td>
-
-                            <td className="py-2 px-2 text-center">
-                              <div className="flex items-center justify-center gap-1">
-                                {!isPresent && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleNotPresentClick(row)}
-                                    className="p-1.5 text-amber-500 hover:text-amber-700 hover:bg-amber-100 rounded transition-colors"
-                                    title="Unregistered Employee — Click to Create Record or Delete Row"
-                                  >
-                                    <AlertTriangle className="w-4 h-4" />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteRow(row.id)}
-                                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
-                                  title="Delete Row"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                    <tfoot className="bg-slate-100 font-bold text-slate-900 border-t-2 border-slate-300 text-xs">
-                      <tr>
-                        <td colSpan={3} className="py-3 px-4 text-right uppercase tracking-wider">
-                          Total
-                        </td>
-                        <td className="py-3 px-4 text-right font-bold text-blue-700">
-                          {totals.mandays.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-4 text-right font-bold text-blue-700">
-                          {totals.ot.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-4 text-right font-bold text-slate-700">
-                          {totals.extra_days.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-4 text-right font-bold text-slate-700">
-                          {totals.extra_ot.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-4 text-right font-bold text-emerald-800 bg-emerald-100/50">
-                          {totals.payable_mandays.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-4 text-right font-bold text-emerald-800 bg-emerald-100/50">
-                          {totals.payable_ot.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-3 text-slate-400"></td>
-
-                        {/* Deduction totals */}
-                        <td className="py-3 px-2.5 text-right font-semibold text-rose-900 bg-rose-50/30">
-                          {totals.deduction_other.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-2.5 text-right font-semibold text-rose-900 bg-rose-50/30">
-                          {totals.deduction_shows_tshirt.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-2.5 text-right font-semibold text-rose-900 bg-rose-50/30">
-                          {totals.deduction_rashan.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-2.5 text-right font-semibold text-rose-900 bg-rose-50/30">
-                          {totals.deduction_room_rent.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-2.5 text-right font-semibold text-rose-900 bg-rose-50/30">
-                          {totals.deduction_light_bill.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-2.5 text-right font-semibold text-rose-900 bg-rose-50/30">
-                          {totals.deduction_lpg.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-2.5 text-right font-bold text-red-900 bg-rose-100/70 border-r border-rose-100">
-                          {totals.total_deduction.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-2.5 text-right font-semibold text-rose-900 bg-rose-50/30 border-r border-slate-200">
-                          {totals.extra_deductions.toFixed(2).replace(/\.00$/, "")}
-                        </td>
-                        <td className="py-3 px-2"></td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-
-                {/* Pagination Bar matching TableView */}
-                <div className="px-4 py-3 border-t border-slate-200 bg-white flex items-center justify-between">
-                  <div className="text-xs text-slate-500 font-medium">
-                    Page <span className="text-slate-800 font-bold">{page}</span> of <span className="text-slate-800 font-bold">{totalPages}</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPage(p => Math.max(1, p - 1))}
-                      disabled={page === 1}
-                      className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-2xs"
-                      aria-label="Previous page"
-                    >
-                      <MdOutlineNavigateBefore className="w-5 h-5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-                      disabled={page === totalPages}
-                      className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-2xs"
-                      aria-label="Next page"
-                    >
-                      <MdOutlineNavigateNext className="w-5 h-5" />
-                    </button>
-                  </div>
-                </div>
-              </>
+          <div className="flex flex-wrap items-center gap-2">
+            {!isLockedOrApproved && (
+              <button
+                type="button"
+                onClick={handleSaveDraft}
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-md text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{saving ? "Saving..." : "Save Draft"}</span>
+              </button>
+            )}
+            {(!batch || batch.status === "draft") && (
+              <button
+                type="button"
+                onClick={() => handleTransition("submitted")}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-md text-xs font-semibold cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Submit</span>
+              </button>
+            )}
+            {batch?.status === "submitted" && (
+              <button
+                type="button"
+                onClick={() => handleTransition("approved")}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-xs font-semibold cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Approve</span>
+              </button>
+            )}
+            {batch?.status === "approved" && (
+              <button
+                type="button"
+                onClick={() => handleTransition("locked")}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-md text-xs font-semibold cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Lock Sheet</span>
+              </button>
+            )}
+            {isLockedOrApproved && (
+              <button
+                type="button"
+                onClick={() => handleTransition("draft")}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-md text-xs font-semibold cursor-pointer"
+              >
+                <Unlock className="w-3.5 h-3.5" />
+                <span>Authorized Revision</span>
+              </button>
             )}
           </div>
         </div>
-      )}
+
+        {/* 5. Dedicated Table Toolbar + Dynamic Attendance Table / Tablet & Mobile Cards */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="p-3 sm:p-3.5 border-b border-slate-200 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="relative w-full md:w-72">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search employee code, gate or name..."
+                className="w-full pl-8 pr-3 py-1.5 border border-slate-300 rounded-lg bg-white text-xs outline-none focus:border-blue-500"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs self-start md:self-auto">
+              {[
+                { key: "all", label: `All (${rows.length})` },
+                { key: "completed", label: "Completed" },
+                { key: "pending", label: "Pending" },
+                { key: "invalid", label: "Invalid" },
+              ].map((chip) => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  onClick={() => {
+                    setRowStatusFilter(chip.key);
+                    setPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${rowStatusFilter === chip.key ? "bg-white text-blue-700 shadow-2xs" : "text-slate-600"
+                    }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Tablet & Mobile Expandable Employee Cards (< lg) */}
+          <div className="lg:hidden divide-y divide-slate-200">
+            {paginatedRows.length === 0 ? (
+              <div className="py-10 px-4 text-center text-xs text-slate-500">
+                No matching attendance records for {payrollMonth}.
+              </div>
+            ) : (
+              paginatedRows.map((row, localIdx) => {
+                const globalIdx = rows.indexOf(row);
+                const displayIdx = (page - 1) * pageSize + localIdx;
+                const isExpanded = !!expandedCards[row._rowKey];
+                const rowStatus = getRowStatus(row);
+                const statusPill =
+                  rowStatus === "completed"
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : rowStatus === "invalid"
+                      ? "bg-rose-50 text-rose-700 border-rose-200"
+                      : "bg-amber-50 text-amber-700 border-amber-200";
+
+                const empCols = activeColumns.filter(
+                  (c) => c.column_type === "employee_master" || c.column_type === "auto_number"
+                );
+                const attCols = activeColumns.filter(
+                  (c) =>
+                    c.column_type !== "employee_master" &&
+                    c.column_type !== "auto_number" &&
+                    c.column_type !== "payroll_result" &&
+                    !String(c.group || "").toLowerCase().includes("deduction")
+                );
+                const dedCols = activeColumns.filter(
+                  (c) =>
+                    c.column_type !== "employee_master" &&
+                    c.column_type !== "auto_number" &&
+                    c.column_type !== "payroll_result" &&
+                    String(c.group || "").toLowerCase().includes("deduction")
+                );
+                const salaryCols = activeColumns.filter((c) => c.column_type === "payroll_result");
+
+                const paidDaysVal = row.values?.paid_days ?? row.values?.payable_mandays ?? "—";
+                const otHoursVal = row.values?.ot_hours ?? row.values?.payable_ot ?? "—";
+
+                const renderCardField = (col) => {
+                  const fc = col.field_code;
+                  const ctype = col.column_type || "manual_input";
+                  const dtype = col.data_type || "decimal";
+                  const val = row.values?.[fc] ?? "";
+                  const isEditable =
+                    !isLockedOrApproved && ctype === "manual_input" && col.editable !== false;
+                  const isMissingReq =
+                    ctype === "manual_input" &&
+                    col.required &&
+                    (val === undefined || val === null || String(val).trim() === "");
+
+                  return (
+                    <div key={fc} className="p-2 rounded-lg border border-slate-200 bg-slate-50/50 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-700">
+                          {col.label}
+                          {col.required && <span className="text-rose-500 ml-0.5">*</span>}
+                        </span>
+                        <span className="text-[10px] text-slate-400 uppercase">{col.group}</span>
+                      </div>
+
+                      {ctype === "payroll_result" ? (
+                        <div className="text-xs italic text-slate-400">Pending Payroll</div>
+                      ) : !isEditable ? (
+                        <div
+                          className={`text-xs font-bold ${ctype === "calculated" ? "text-blue-700" : "text-slate-700"
+                            }`}
+                        >
+                          {val === "" || val === null || val === undefined ? "-" : String(val)}
+                        </div>
+                      ) : (
+                        <input
+                          type={dtype === "text" || dtype === "date" ? "text" : "number"}
+                          step={dtype === "integer" ? "1" : "any"}
+                          value={val}
+                          onChange={(e) => handleCellChange(globalIdx, fc, e.target.value)}
+                          className={`w-full px-2.5 py-1.5 border rounded-md text-xs bg-white outline-none ${isMissingReq
+                            ? "border-rose-400 bg-rose-50/40 focus:border-rose-500"
+                            : "border-slate-300 focus:border-blue-500"
+                            }`}
+                        />
+                      )}
+                    </div>
+                  );
+                };
+
+                return (
+                  <div key={row._rowKey} className="p-3.5 space-y-3 bg-white">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 flex-1 min-w-0">
+                        {empCols.slice(0, 4).map((col) => {
+                          const fc = col.field_code;
+                          const ctype = col.column_type;
+                          const val = ctype === "auto_number" ? displayIdx + 1 : row.values?.[fc];
+                          const isIdentifierEditable =
+                            !isLockedOrApproved &&
+                            ctype === "employee_master" &&
+                            col.editable === true &&
+                            ["balaji_emp_code", "hrms_id", "employee_code"].includes(col.field_mapping || fc);
+
+                          return (
+                            <div key={fc} className="min-w-0">
+                              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+                                {col.label}
+                              </div>
+                              {isIdentifierEditable ? (
+                                <input
+                                  type="text"
+                                  value={val === 0 ? "" : String(val ?? "")}
+                                  onChange={(e) => handleCellChange(globalIdx, fc, e.target.value)}
+                                  onBlur={(e) => handleInlineIdentifierLookup(globalIdx, e.target.value)}
+                                  onKeyDown={(e) => e.key === "Enter" && handleInlineIdentifierLookup(globalIdx, e.target.value)}
+                                  placeholder="Code / Gate..."
+                                  className="w-full mt-0.5 px-2 py-1 border border-blue-200 rounded text-xs bg-white font-mono outline-none focus:border-blue-500"
+                                />
+                              ) : (
+                                <div className="text-xs font-semibold text-slate-800 truncate mt-0.5">
+                                  {val === "" || val === null || val === undefined ? "-" : String(val)}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border capitalize ${statusPill}`}>
+                          {rowStatus}
+                        </span>
+                        {!isLockedOrApproved && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveRow(globalIdx)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50 cursor-pointer"
+                            title="Remove row"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Quick Summary Strip: Paid Days & OT Hours */}
+                    <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-lg p-2 border border-slate-100 text-xs">
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase font-semibold">Paid Days: </span>
+                        <span className="font-bold text-slate-800">{String(paidDaysVal)}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase font-semibold">OT Hours: </span>
+                        <span className="font-bold text-blue-700">{String(otHoursVal)}</span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedCards((prev) => ({
+                          ...prev,
+                          [row._rowKey]: !prev[row._rowKey],
+                        }))
+                      }
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      <span>
+                        {isExpanded
+                          ? "Hide Attendance, Deductions & Salary"
+                          : "Expand Attendance, Deductions & Salary"}
+                      </span>
+                      {isExpanded ? (
+                        <ChevronUp className="w-4 h-4 text-slate-500" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-500" />
+                      )}
+                    </button>
+
+                    {isExpanded && (
+                      <div className="space-y-3 pt-1">
+                        {attCols.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                              Attendance Details
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {attCols.map(renderCardField)}
+                            </div>
+                          </div>
+                        )}
+                        {dedCols.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                              Deduction Details
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {dedCols.map(renderCardField)}
+                            </div>
+                          </div>
+                        )}
+                        {salaryCols.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                              Salary / Payroll Results
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {salaryCols.map(renderCardField)}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden lg:block overflow-auto max-h-[65vh]">
+            <table className="w-full text-xs text-left border-collapse whitespace-nowrap">
+              <thead className="sticky top-0 z-20">
+                <tr>
+                  {groupedHeaders.map((g, i) => (
+                    <th
+                      key={`${g.group}_${i}`}
+                      colSpan={g.span}
+                      style={{ backgroundColor: g.color, color: g.fontColor }}
+                      className="px-3 py-2 text-center font-bold uppercase tracking-wider border-r border-white/20 text-[11px]"
+                    >
+                      {g.group}
+                    </th>
+                  ))}
+                  {!isLockedOrApproved && (
+                    <th className="px-2 py-2 bg-slate-700 text-white text-center font-bold text-[11px]">
+                      Action
+                    </th>
+                  )}
+                </tr>
+                <tr className="border-b border-slate-200 bg-white">
+                  {activeColumns.map((col) => {
+                    const bg = getAttColColor(col);
+                    const colWidth = Math.max(80, Number(col.width || 110));
+                    return (
+                      <th
+                        key={col.field_code}
+                        style={{
+                          backgroundColor: `${bg}18`,
+                          color: "#0f172a",
+                          minWidth: `${colWidth}px`,
+                        }}
+                        className="px-2.5 py-2 font-bold border-r border-slate-200 text-xs"
+                      >
+                        {col.label}
+                        {col.required && <span className="text-rose-600 ml-0.5">*</span>}
+                      </th>
+                    );
+                  })}
+                  {!isLockedOrApproved && (
+                    <th className="px-2 py-2 bg-slate-50 border-r border-slate-200 text-center font-bold">
+                      Del
+                    </th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {paginatedRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={activeColumns.length + 1} className="px-4 py-10 text-center text-slate-500">
+                      No matching attendance records for {payrollMonth}.
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedRows.map((row, localIdx) => {
+                    const globalIdx = rows.indexOf(row);
+                    const displayIdx = (page - 1) * pageSize + localIdx;
+                    return (
+                      <tr key={row._rowKey} className="hover:bg-slate-50/70">
+                        {activeColumns.map((col) => {
+                          const fc = col.field_code;
+                          const ctype = col.column_type || "manual_input";
+                          const dtype = col.data_type || "decimal";
+                          const val = row.values?.[fc] ?? "";
+                          const stickyStyle = undefined;
+                          const stickyCls = "";
+                          const isIdentifierEditable =
+                            !isLockedOrApproved &&
+                            ctype === "employee_master" &&
+                            col.editable === true &&
+                            ["balaji_emp_code", "hrms_id", "employee_code"].includes(col.field_mapping || fc);
+                          const isEditable =
+                            !isLockedOrApproved && ctype === "manual_input" && col.editable !== false;
+                          const isMissingReq =
+                            ctype === "manual_input" &&
+                            col.required &&
+                            (val === undefined || val === null || String(val).trim() === "");
+
+                          if (isIdentifierEditable) {
+                            return (
+                              <td key={fc} style={stickyStyle} className={`px-1.5 py-1 border-r border-slate-100 ${stickyCls}`}>
+                                <input
+                                  type="text"
+                                  value={val === 0 ? "" : String(val ?? "")}
+                                  onChange={(e) => handleCellChange(globalIdx, fc, e.target.value)}
+                                  onBlur={(e) => handleInlineIdentifierLookup(globalIdx, e.target.value)}
+                                  onKeyDown={(e) => e.key === "Enter" && handleInlineIdentifierLookup(globalIdx, e.target.value)}
+                                  placeholder="Code / Gate..."
+                                  className="w-full px-2 py-1 border border-blue-200 rounded text-xs bg-white font-mono outline-none focus:border-blue-500"
+                                />
+                              </td>
+                            );
+                          }
+
+                          if (ctype === "auto_number") {
+                            return (
+                              <td
+                                key={fc}
+                                style={stickyStyle}
+                                className={`px-2.5 py-1.5 text-center text-slate-500 border-r border-slate-100 ${stickyCls}`}
+                              >
+                                {displayIdx + 1}
+                              </td>
+                            );
+                          }
+                          if (ctype === "payroll_result") {
+                            return (
+                              <td
+                                key={fc}
+                                className="px-2.5 py-1.5 text-right text-slate-400 italic border-r border-slate-100 bg-slate-50/50"
+                              >
+                                Pending Payroll
+                              </td>
+                            );
+                          }
+                          if (!isEditable) {
+                            return (
+                              <td
+                                key={fc}
+                                style={stickyStyle}
+                                className={`px-2.5 py-1.5 border-r border-slate-100 ${ctype === "calculated"
+                                  ? "text-right font-bold text-slate-900 bg-blue-50/30"
+                                  : "text-slate-700 font-medium"
+                                  } ${stickyCls}`}
+                              >
+                                {val === "" || val === null || val === undefined ? "-" : String(val)}
+                              </td>
+                            );
+                          }
+                          return (
+                            <td key={fc} className="px-1.5 py-1 border-r border-slate-100">
+                              <input
+                                type={dtype === "text" || dtype === "date" ? "text" : "number"}
+                                step={dtype === "integer" ? "1" : "any"}
+                                value={val}
+                                onChange={(e) => handleCellChange(globalIdx, fc, e.target.value)}
+                                title={isMissingReq ? `${col.label} is required` : ""}
+                                className={`w-full px-2 py-1 border rounded text-xs bg-white outline-none text-right ${isMissingReq
+                                  ? "border-rose-400 bg-rose-50/40 focus:border-rose-500"
+                                  : "border-slate-200 focus:border-blue-500"
+                                  }`}
+                              />
+                            </td>
+                          );
+                        })}
+                        {!isLockedOrApproved && (
+                          <td className="px-2 py-1 text-center">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveRow(globalIdx, row.employee_name)}
+                              className="p-1 text-rose-500 hover:bg-rose-50 rounded cursor-pointer"
+                              title="Remove row"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+              {filteredRows.length > 0 && (
+                <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-bold text-slate-900">
+                  <tr>
+                    {activeColumns.map((col, idx) => (
+                      <td
+                        key={`tot_${col.field_code}`}
+                        className={`px-2.5 py-2 border-r border-slate-200 ${idx === 0 ? "text-left" : "text-right"
+                          }`}
+                      >
+                        {idx === 0
+                          ? `TOTAL (${filteredRows.length})`
+                          : columnTotals[col.field_code] !== undefined
+                            ? columnTotals[col.field_code].toLocaleString("en-IN")
+                            : ""}
+                      </td>
+                    ))}
+                    {!isLockedOrApproved && <td className="px-2 py-2" />}
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+
+          {totalPages > 1 && (
+            <div className="px-4 py-2.5 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+              <span>
+                Page {page} of {totalPages} ({filteredRows.length} records)
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
+                >
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-2.5 py-1 border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Add Employee Lookup Modal */}
+        {showAddEmpModal && (
+          <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-xl w-full max-w-md p-5 space-y-4 text-xs">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2.5">
+                <h3 className="text-sm font-bold text-slate-900">Add Employee to Attendance</h3>
+                <button type="button" onClick={() => setShowAddEmpModal(false)} className="text-slate-400 hover:text-slate-700">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={empLookupCode}
+                  onChange={(e) => setEmpLookupCode(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && handleLookupEmployee()}
+                  placeholder="Enter Employee Code or Gate/HRMS ID..."
+                  className="flex-1 px-3 py-1.5 border border-slate-300 rounded-md"
+                />
+                <button
+                  type="button"
+                  onClick={handleLookupEmployee}
+                  disabled={lookingUpEmp}
+                  className="px-3 py-1.5 bg-blue-600 text-white rounded-md font-semibold cursor-pointer"
+                >
+                  {lookingUpEmp ? "..." : "Fetch"}
+                </button>
+              </div>
+              {empLookupError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-md flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{empLookupError}</span>
+                </div>
+              )}
+              {lookedUpEmp && (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                  <div className="font-bold text-slate-900">{lookedUpEmp.name}</div>
+                  <div className="text-slate-600">
+                    Code: <span className="font-mono">{lookedUpEmp.balaji_emp_code}</span> | Gate/HRMS:{" "}
+                    <span className="font-mono">{lookedUpEmp.hrms_id || "-"}</span>
+                  </div>
+                  <div className="text-slate-600">
+                    {lookedUpEmp.department || "-"} • {lookedUpEmp.designation || "-"} • {lookedUpEmp.category || "-"}
+                  </div>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button type="button" onClick={() => setShowAddEmpModal(false)} className="px-3 py-1.5 border border-slate-300 rounded-md font-semibold">
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!lookedUpEmp}
+                  onClick={handleConfirmAddEmployee}
+                  className="px-4 py-1.5 bg-emerald-600 text-white rounded-md font-semibold disabled:opacity-40 cursor-pointer"
+                >
+                  Add to Sheet
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Interactive Excel Import Preview Modal */}
+        {importPreview && (
+          <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                <h3 className="text-sm font-bold text-slate-900">Excel Import Preview</h3>
+                <button type="button" onClick={() => setImportPreview(null)} className="text-slate-400 hover:text-slate-700">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="p-2.5 bg-slate-50 rounded border border-slate-200">
+                  <div className="text-slate-500">Total Rows</div>
+                  <div className="text-base font-bold">{importPreview.summary?.total_rows || 0}</div>
+                </div>
+                <div className="p-2.5 bg-emerald-50 rounded border border-emerald-200">
+                  <div className="text-emerald-700">Valid Matched</div>
+                  <div className="text-base font-bold text-emerald-800">{importPreview.summary?.valid_count || 0}</div>
+                </div>
+                <div className="p-2.5 bg-amber-50 rounded border border-amber-200">
+                  <div className="text-amber-700">Unmatched</div>
+                  <div className="text-base font-bold text-amber-800">{importPreview.summary?.unmatched_count || 0}</div>
+                </div>
+                <div className="p-2.5 bg-blue-50 rounded border border-blue-200">
+                  <div className="text-blue-700">Duplicates</div>
+                  <div className="text-base font-bold text-blue-800">{importPreview.summary?.duplicate_count || 0}</div>
+                </div>
+                <div className="p-2.5 bg-rose-50 rounded border border-rose-200">
+                  <div className="text-rose-700">Invalid</div>
+                  <div className="text-base font-bold text-rose-800">{importPreview.summary?.invalid_count || 0}</div>
+                </div>
+              </div>
+
+              {importPreview.unmatched_employees?.length > 0 && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg space-y-1">
+                  <div className="font-bold text-amber-900">Unmatched Employees ({importPreview.unmatched_employees.length})</div>
+                  <div className="max-h-28 overflow-y-auto text-[11px] text-amber-800">
+                    {importPreview.unmatched_employees.map((u, i) => (
+                      <div key={i}>• {u.identifier} — {u.reason}</div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {importPreview.validation_errors?.length > 0 && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg space-y-1">
+                  <div className="font-bold text-rose-900">Validation Errors ({importPreview.validation_errors.length})</div>
+                  <div className="max-h-28 overflow-y-auto text-[11px] text-rose-800">
+                    {importPreview.validation_errors.map((ve, i) => (
+                      <div key={i}>• {ve.identifier} ({ve.employee_name}): {ve.errors.join("; ")}</div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button type="button" onClick={() => setImportPreview(null)} className="px-4 py-1.5 border border-slate-300 rounded-md font-semibold">
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmImport}
+                  disabled={(importPreview.matched_rows || []).length === 0}
+                  className="px-4 py-1.5 bg-emerald-600 text-white rounded-md font-semibold disabled:opacity-40 cursor-pointer"
+                >
+                  Import {(importPreview.matched_rows || []).length} Matched Rows
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
     </Base>
   );
 }

@@ -1,47 +1,61 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import Base from "../components/Base";
+import Swal from "sweetalert2";
 import {
-  FileSpreadsheet,
-  Building,
-  Calendar,
+  ArrowLeft,
+  ShieldCheck,
   RefreshCw,
   Download,
-  ShieldCheck,
-  Award,
-  Wallet,
-  Building2,
-  FileCheck,
+  FileSpreadsheet,
+  FileText,
+  Users,
   AlertTriangle,
   AlertCircle,
+  CheckCircle2,
+  Search,
+  ChevronDown,
+  ChevronUp,
+  IndianRupee,
+  Wallet,
+  Building2,
+  Unlock,
+  Send,
+  CreditCard,
 } from "lucide-react";
-import * as XLSX from "xlsx";
-import { getModuleFormulas } from "../utils/formulaConfig";
-import CustomDropdown from "../components/CustomDropdown";
+import ResponsiveTabNav from "../components/common/ResponsiveTabNav";
+import ResponsiveActionBar from "../components/common/ResponsiveActionBar";
+
+const STATUS_META = {
+  not_generated: { label: "Not Generated", cls: "bg-slate-100 text-slate-600 border-slate-200" },
+  draft: { label: "Draft", cls: "bg-blue-50 text-blue-700 border-blue-200" },
+  validation_required: { label: "Validation Required", cls: "bg-rose-50 text-rose-700 border-rose-200" },
+  ready_for_filing: { label: "Ready for Filing", cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
+  filed: { label: "Filed", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  payment_pending: { label: "Payment Pending", cls: "bg-amber-50 text-amber-700 border-amber-200" },
+  paid: { label: "Paid", cls: "bg-emerald-100 text-emerald-800 border-emerald-300" },
+};
+
+const COMPLIANCE_TABS = [
+  { id: "all", label: "All Compliances" },
+  { id: "epfo", label: "EPFO / PF Return" },
+  { id: "esic", label: "ESIC Return" },
+  { id: "pt_lwf", label: "PT & LWF" },
+];
+
+function formatINR(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return "—";
+  return `₹${num.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
 export default function CompliancesPage() {
-  const [companies, setCompanies] = useState([]);
-  const [selectedCompanyId, setSelectedCompanyId] = useState("");
-  const [selectedCompanyObj, setSelectedCompanyObj] = useState(null);
-
-  const [selectedDate, setSelectedDate] = useState(
-    new Date().toISOString().split("T")[0]
-  );
-  const [activeTab, setActiveTab] = useState("all"); // 'all' | 'pf' | 'esic' | 'pt_lwf'
-
-  const [attendanceRecords, setAttendanceRecords] = useState([]);
-  const [dbEmployees, setDbEmployees] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [compliancesFormulas, setCompliancesFormulas] = useState(() => getModuleFormulas("compliances"));
-
-  useEffect(() => {
-    const handleFormulaUpdate = () => {
-      setCompliancesFormulas(getModuleFormulas("compliances"));
-    };
-    window.addEventListener("formula-config-changed", handleFormulaUpdate);
-    return () => window.removeEventListener("formula-config-changed", handleFormulaUpdate);
-  }, []);
+  const { id: routeCompanyId } = useParams();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
 
   const BASE_API = import.meta.env.VITE_BASE_API_URL ?? "http://127.0.0.1:8000";
+  const apiRoot = useMemo(() => BASE_API.replace(/\/$/, ""), [BASE_API]);
   const token = useMemo(
     () =>
       localStorage.getItem("access") ||
@@ -51,1090 +65,660 @@ export default function CompliancesPage() {
     []
   );
 
-  // 1. Fetch Companies list
-  useEffect(() => {
-    const fetchCompanies = async () => {
-      try {
-        const res = await fetch(`${BASE_API.replace(/\/$/, "")}/payroll/companies/`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const items = Array.isArray(data.results)
-            ? data.results
-            : Array.isArray(data)
-            ? data
-            : [];
-          setCompanies(items);
-          if (items.length > 0) {
-            setSelectedCompanyId(String(items[0].id));
-            setSelectedCompanyObj(items[0]);
-          }
-        }
-      } catch (err) {
-        console.error("Failed to fetch companies", err);
-      }
-    };
-    fetchCompanies();
-  }, [BASE_API, token]);
+  const [payrollMonth, setPayrollMonth] = useState(
+    () => searchParams.get("month") || new Date().toISOString().slice(0, 7)
+  );
+  const [activeTab, setActiveTab] = useState("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [missingOnly, setMissingOnly] = useState(false);
 
-  // Update selected company object when selection changes
-  useEffect(() => {
-    if (selectedCompanyId && companies.length > 0) {
-      const found = companies.find(
-        (c) => String(c.id) === String(selectedCompanyId)
-      );
-      setSelectedCompanyObj(found || null);
-    }
-  }, [selectedCompanyId, companies]);
+  const [company, setCompany] = useState(null);
+  const [template, setTemplate] = useState(null);
+  const [batch, setBatch] = useState(null);
+  const [records, setRecords] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [expandedCards, setExpandedCards] = useState({});
 
-  // 2. Fetch Saved Attendance Records & System DB Employees for selected Company & Month
-  const fetchData = useCallback(async () => {
-    if (!selectedCompanyId || !selectedDate) {
-      setLoading(false);
-      return;
-    }
-
+  const fetchComplianceDetail = useCallback(async () => {
+    if (!routeCompanyId) return;
     setLoading(true);
     try {
-      const formattedDate =
-        selectedCompanyObj?.salary_type === "monthly"
-          ? selectedDate.substring(0, 7)
-          : selectedDate;
-
-      // Fetch Attendance Records
-      const attUrl = `${BASE_API.replace(
-        /\/$/,
-        ""
-      )}/payroll/attendance-records/?company=${selectedCompanyId}&attendance_date=${formattedDate}`;
-      const attRes = await fetch(attUrl, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      let attItems = [];
-      if (attRes.ok) {
-        const attData = await attRes.json();
-        attItems = Array.isArray(attData.results)
-          ? attData.results
-          : Array.isArray(attData)
-          ? attData
-          : [];
-      }
-      setAttendanceRecords(attItems);
-
-      // Fetch Employee Details for matching
-      const empUrl = `${BASE_API.replace(/\/$/, "")}/payroll/employee-details/`;
-      const empRes = await fetch(empUrl, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      let empItems = [];
-      if (empRes.ok) {
-        const empData = await empRes.json();
-        empItems = Array.isArray(empData.results)
-          ? empData.results
-          : Array.isArray(empData)
-          ? empData
-          : [];
-      }
-      setDbEmployees(empItems);
+      const res = await fetch(
+        `${apiRoot}/payroll/compliances/company-detail/?company=${encodeURIComponent(
+          routeCompanyId
+        )}&payroll_month=${encodeURIComponent(payrollMonth)}`,
+        {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }
+      );
+      if (!res.ok) throw new Error("Failed to load compliance records");
+      const data = await res.json();
+      setCompany(data.company);
+      setTemplate(data.template);
+      setBatch(data.batch);
+      setRecords(Array.isArray(data.records) ? data.records : []);
     } catch (err) {
-      console.error("Error loading compliance data", err);
+      Swal.fire("Error", err.message || "Unable to fetch compliance data", "error");
     } finally {
       setLoading(false);
     }
-  }, [selectedCompanyId, selectedDate, selectedCompanyObj, BASE_API, token]);
+  }, [apiRoot, routeCompanyId, payrollMonth, token]);
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-
-  // 3. Compute Compliance Rows using standard statutory formulas
-  const complianceRows = useMemo(() => {
-    if (attendanceRecords.length === 0) return [];
-
-    return attendanceRecords.map((att, idx) => {
-      const empCodeClean = (att.emp_code || "").trim().toLowerCase();
-      const empNameClean = (att.emp_name || "").trim().toLowerCase();
-
-      // Find matching employee in system DB
-      const matchedEmp = dbEmployees.find(
-        (e) =>
-          (e.balaji_emp_code &&
-            String(e.balaji_emp_code).trim().toLowerCase() === empCodeClean) ||
-          (e.name && String(e.name).trim().toLowerCase() === empNameClean)
-      );
-
-      const isSavedInSystem = !!matchedEmp;
-
-      // Member details
-      const sr_no = idx + 1;
-      const emp_code = att.emp_code || matchedEmp?.balaji_emp_code || "";
-      const emp_name = att.emp_name || matchedEmp?.name || "";
-      const uan_no = isSavedInSystem ? matchedEmp.uan_no || "" : "";
-      const esic_no = isSavedInSystem ? matchedEmp.esic_no || "" : "";
-      const adhar_no = isSavedInSystem ? matchedEmp.adhar_no || "" : "";
-      const department = isSavedInSystem ? matchedEmp.department || "" : "";
-      const designation = isSavedInSystem ? matchedEmp.designation || "" : "";
-
-      // Days data
-      const calc_days = parseFloat(matchedEmp?.calculation_days) || 27;
-      const work_days = parseFloat(att.mandays) || 0;
-      
-      // Balaji formula: standard 26 mandays threshold, overtime includes extra OT
-      const extra_days = work_days > 26 ? parseFloat((work_days - 26).toFixed(2)) : 0;
-      const extra_ot = parseFloat((extra_days * 8).toFixed(2));
-      const calc_payable_mandays = Math.max(0, parseFloat((work_days - extra_days).toFixed(2)));
-      const raw_pMandays = att.payable_mandays !== undefined && att.payable_mandays !== null && att.payable_mandays !== "" && !isNaN(parseFloat(att.payable_mandays))
-        ? parseFloat(att.payable_mandays)
-        : calc_payable_mandays;
-      const paid_days = (work_days > 26 && raw_pMandays > 26) ? calc_payable_mandays : raw_pMandays;
-
-      const base_ot = parseFloat(att.ot) || 0;
-      const raw_pOt = att.payable_ot !== undefined && att.payable_ot !== null && att.payable_ot !== "" && !isNaN(parseFloat(att.payable_ot))
-        ? parseFloat(att.payable_ot)
-        : (base_ot + extra_ot);
-      const ot_hrs = raw_pOt < base_ot + extra_ot ? parseFloat((base_ot + extra_ot).toFixed(2)) : raw_pOt;
-
-      // Rates (Use DB rates if available, else standard statutory defaults so compliance is deducted)
-      const basic_rate = (isSavedInSystem && parseFloat(matchedEmp.basic) > 0)
-        ? parseFloat(matchedEmp.basic)
-        : 15525;
-      const hra_rate = (isSavedInSystem && parseFloat(matchedEmp.hra) > 0)
-        ? parseFloat(matchedEmp.hra)
-        : basic_rate * 0.05;
-      const cca_rate = (isSavedInSystem && parseFloat(matchedEmp.cca_site_allowance) > 0)
-        ? parseFloat(matchedEmp.cca_site_allowance)
-        : 0;
-      const attendance_bonus_rate = (isSavedInSystem && parseFloat(matchedEmp.attendance_bonus) > 0)
-        ? parseFloat(matchedEmp.attendance_bonus)
-        : 0;
-      const bonus_rate = (isSavedInSystem && parseFloat(matchedEmp.bonus) > 0)
-        ? parseFloat(matchedEmp.bonus)
-        : basic_rate * 0.0833;
-      const leave_encashment_rate = (isSavedInSystem && parseFloat(matchedEmp.leave_encashment) > 0)
-        ? parseFloat(matchedEmp.leave_encashment)
-        : basic_rate * 0.05;
-      const gross_salary_rate = basic_rate + hra_rate + cca_rate + attendance_bonus_rate + bonus_rate + leave_encashment_rate;
-      const transport_rate = (isSavedInSystem && parseFloat(matchedEmp.transport) > 0)
-        ? parseFloat(matchedEmp.transport)
-        : 1500;
-      const site_allowance_paid_rate = (isSavedInSystem && parseFloat(matchedEmp.site_allowance_paid_rate) > 0)
-        ? parseFloat(matchedEmp.site_allowance_paid_rate)
-        : (calc_days > 0 ? (basic_rate + hra_rate + cca_rate) / calc_days / 8 : 0);
-
-      // Earnings (calculated for days worked)
-      let basic_earning = 0;
-      let gross_earning = 0;
-      let transport_earning = 0;
-      let bonus_earning = 0;
-      let leave_earning = 0;
-
-      if (calc_days > 0 && paid_days > 0) {
-        basic_earning = (basic_rate / calc_days) * paid_days;
-        const hra_earning = (hra_rate / calc_days) * paid_days;
-        const cca_earning = (cca_rate / calc_days) * paid_days;
-        const incentive_earning = (attendance_bonus_rate / calc_days) * paid_days;
-        bonus_earning = (bonus_rate / calc_days) * paid_days;
-        leave_earning = (leave_encashment_rate / calc_days) * paid_days;
-        transport_earning = Math.round((transport_rate / calc_days) * paid_days);
-        const site_allowance_earning = Math.round(site_allowance_paid_rate * ot_hrs);
-        gross_earning =
-          basic_earning +
-          hra_earning +
-          cca_earning +
-          incentive_earning +
-          bonus_earning +
-          leave_earning +
-          transport_earning +
-          site_allowance_earning;
-      }
-
-      // EPF Calculations (Standard ECR format)
-      let epf_wages = 0;
-      let eps_wages = 0;
-      let edli_wages = 0;
-      let ee_pf_12 = 0;
-      let er_eps_8_33 = 0;
-      let er_epf_3_67 = 0;
-      let er_admin_1 = 0;
-      let total_pf_contribution = 0;
-
-      if (gross_earning > 0 && calc_days > 0) {
-        const ee_pf_rate = (parseFloat(compliancesFormulas?.ee_pf_pct) || 12) / 100;
-        const er_eps_rate = (parseFloat(compliancesFormulas?.er_eps_pct) || 8.33) / 100;
-        const er_admin_rate = (parseFloat(compliancesFormulas?.er_admin_pct) || 1) / 100;
-
-        // EPF base wage capped at 15,000 for statutory return
-        const fullBasic = (basic_rate / calc_days) * paid_days;
-        epf_wages = Math.min(Math.round(fullBasic), 15000);
-        eps_wages = epf_wages;
-        edli_wages = epf_wages;
-
-        ee_pf_12 = Math.min(Math.round(fullBasic * ee_pf_rate), 1800);
-        er_eps_8_33 = Math.min(Math.round(fullBasic * er_eps_rate), 1250);
-        er_epf_3_67 = Math.max(0, ee_pf_12 - er_eps_8_33);
-        er_admin_1 = Math.round(epf_wages * er_admin_rate);
-        total_pf_contribution = ee_pf_12 + er_eps_8_33 + er_epf_3_67 + er_admin_1;
-      }
-
-      // ESIC Calculations (Standard Monthly Return)
-      let esic_wages = 0;
-      let ee_esic_0_75 = 0;
-      let er_esic_3_25 = 0;
-      let total_esic = 0;
-
-      if (gross_earning > 0) {
-        const ee_esic_rate = (parseFloat(compliancesFormulas?.ee_esic_pct) || 0.75) / 100;
-        const er_esic_rate = (parseFloat(compliancesFormulas?.er_esic_pct) || 3.25) / 100;
-
-        esic_wages = Math.round(
-          Math.max(0, gross_earning - transport_earning - bonus_earning - leave_earning)
-        );
-        ee_esic_0_75 = Math.ceil(esic_wages * ee_esic_rate);
-        er_esic_3_25 = Math.round(esic_wages * er_esic_rate);
-        total_esic = ee_esic_0_75 + er_esic_3_25;
-      }
-
-      // Professional Tax (PT)
-      let ptax = 0;
-      if (gross_earning > 0) {
-        ptax = gross_earning >= 10000 ? 200 : gross_earning >= 7500 ? 175 : 0;
-      }
-
-      // Labour Welfare Fund (LWF)
-      let lwf_ee = gross_earning > 0 ? 25 : 0;
-      let lwf_er = gross_earning > 0 ? 75 : 0;
-      let total_lwf = lwf_ee + lwf_er;
-
-      // Grand Total Compliance Cost for Employee
-      const total_compliance = total_pf_contribution + total_esic + ptax + total_lwf;
-
-      // Compliance validation flags for warning indicators
-      const cleanUan = String(uan_no || "").trim();
-      const hasUan = !!cleanUan && cleanUan !== "—" && cleanUan !== "-" && cleanUan !== "0";
-
-      const cleanEsic = String(esic_no || "").trim();
-      const hasEsic = !!cleanEsic && cleanEsic !== "—" && cleanEsic !== "-" && cleanEsic !== "0";
-
-      return {
-        id: att.id || idx + 1,
-        sr_no,
-        emp_code,
-        emp_name,
-        uan_no: cleanUan,
-        esic_no: cleanEsic,
-        hasUan,
-        hasEsic,
-        adhar_no,
-        department,
-        designation,
-        paid_days,
-        ncp_days: Math.round(paid_days),
-        refund_of_advances: 0,
-        gross_earning: Math.round(gross_earning),
-        // PF ECR fields (matching PF ECR Jun 26.xls)
-        epf_wages,
-        eps_wages,
-        edli_wages,
-        ee_pf_12,
-        er_eps_8_33,
-        er_epf_3_67,
-        er_admin_1,
-        total_pf_contribution,
-        // ESIC
-        esic_wages,
-        ee_esic_0_75,
-        er_esic_3_25,
-        total_esic,
-        // PT & LWF
-        ptax,
-        lwf_ee,
-        lwf_er,
-        total_lwf,
-        // Total
-        total_compliance,
-        isSavedInSystem,
-      };
-    });
-  }, [attendanceRecords, dbEmployees, compliancesFormulas]);
-
-  // Totals calculations
-  const totals = useMemo(() => {
-    return complianceRows.reduce(
-      (acc, r) => {
-        acc.gross_earning += r.gross_earning;
-        acc.epf_wages += r.epf_wages;
-        acc.eps_wages += r.eps_wages;
-        acc.edli_wages += r.edli_wages;
-        acc.ee_pf_12 += r.ee_pf_12;
-        acc.er_eps_8_33 += r.er_eps_8_33;
-        acc.er_epf_3_67 += r.er_epf_3_67;
-        acc.er_admin_1 += r.er_admin_1;
-        acc.total_pf_contribution += r.total_pf_contribution;
-        acc.ncp_days += r.ncp_days || 0;
-
-        acc.esic_wages += r.esic_wages;
-        acc.ee_esic_0_75 += r.ee_esic_0_75;
-        acc.er_esic_3_25 += r.er_esic_3_25;
-        acc.total_esic += r.total_esic;
-
-        acc.ptax += r.ptax;
-        acc.lwf_ee += r.lwf_ee;
-        acc.lwf_er += r.lwf_er;
-        acc.total_lwf += r.total_lwf;
-        acc.total_compliance += r.total_compliance;
-        return acc;
-      },
-      {
-        gross_earning: 0,
-        epf_wages: 0,
-        eps_wages: 0,
-        edli_wages: 0,
-        ee_pf_12: 0,
-        er_eps_8_33: 0,
-        er_epf_3_67: 0,
-        er_admin_1: 0,
-        total_pf_contribution: 0,
-        ncp_days: 0,
-        esic_wages: 0,
-        ee_esic_0_75: 0,
-        er_esic_3_25: 0,
-        total_esic: 0,
-        ptax: 0,
-        lwf_ee: 0,
-        lwf_er: 0,
-        total_lwf: 0,
-        total_compliance: 0,
-      }
-    );
-  }, [complianceRows]);
-
-  // Missing Details Statistics for Alert Badge and Visual Signs
-  const missingStats = useMemo(() => {
-    const missingUan = complianceRows.filter((r) => !r.hasUan).length;
-    const missingEsic = complianceRows.filter((r) => !r.hasEsic).length;
-    const unsaved = complianceRows.filter((r) => !r.isSavedInSystem).length;
-    return { missingUan, missingEsic, unsaved };
-  }, [complianceRows]);
-
-  // ── PF ECR Excel Export (Matches PF ECR Jun 26.xls exactly) ─────────────────
-  const handleExportPF_ECR = () => {
-    if (complianceRows.length === 0) return;
-
-    let periodStr = selectedDate;
-    let monthYearCode = "JUN-26";
-    try {
-      const parts = selectedDate.split("-");
-      if (parts.length >= 2) {
-        const d = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, 1);
-        const monthShort = d.toLocaleString("en-US", { month: "short" }).toUpperCase();
-        const yearShort = d.getFullYear().toString().slice(-2);
-        monthYearCode = `${monthShort}-${yearShort}`;
-        periodStr = d.toLocaleString("en-US", { month: "long", year: "numeric" });
-      }
-    } catch {
-      monthYearCode = "JUN-26";
-    }
-
-    const compName = selectedCompanyObj?.name || "Balaji Renew Infratech LLP";
-
-    // 11 columns matching PF ECR Jun 26.xls exactly
-    const headers = [
-      "UAN",
-      "MEMBER NAME",
-      "GROSS WAGES",
-      "EPF WAGES",
-      "EPS WAGES",
-      "EDLI WAGES",
-      "EPF CONTRI REMITTED",
-      "EPS CONTRI REMITTED",
-      "EPF EPS DIFF REMITTED",
-      "NCP DAYS",
-      "REFUND OF ADVANCES",
-    ];
-
-    const dataRows = complianceRows.map((r) => [
-      r.uan_no ? String(r.uan_no).trim() : "",
-      (r.emp_name || "").toUpperCase(),
-      r.gross_earning || 0,
-      r.epf_wages || 0,
-      r.eps_wages || 0,
-      r.edli_wages || 0,
-      r.ee_pf_12 || 0,
-      r.er_eps_8_33 || 0,
-      r.er_epf_3_67 || 0,
-      r.ncp_days || r.paid_days || 0,
-      0,
-    ]);
-
-    const sheetData = [headers, ...dataRows];
-    const ws = XLSX.utils.aoa_to_sheet(sheetData);
-
-    // Column widths matching original template
-    ws["!cols"] = [
-      { wch: 18 }, // UAN
-      { wch: 32 }, // MEMBER NAME
-      { wch: 16 }, // GROSS WAGES
-      { wch: 14 }, // EPF WAGES
-      { wch: 14 }, // EPS WAGES
-      { wch: 14 }, // EDLI WAGES
-      { wch: 22 }, // EPF CONTRI REMITTED
-      { wch: 22 }, // EPS CONTRI REMITTED
-      { wch: 24 }, // EPF EPS DIFF REMITTED
-      { wch: 12 }, // NCP DAYS
-      { wch: 22 }, // REFUND OF ADVANCES
-    ];
-
-    const wb = XLSX.utils.book_new();
-    const sheetName = `ECRSheet_1 ${monthYearCode}`;
-    XLSX.utils.book_append_sheet(wb, ws, sheetName);
-
-    const safeCompName = compName.replace(/[\\/:*?"<>|]/g, "_");
-    XLSX.writeFile(wb, `PF ECR ${monthYearCode} - ${safeCompName}.xlsx`);
-  };
-
-  // Full Compliance Sheet Export
-  const handleExportExcel = () => {
-    if (activeTab === "pf") {
-      handleExportPF_ECR();
+    if (!routeCompanyId) {
+      navigate("/compliances", { replace: true });
       return;
     }
+    fetchComplianceDetail();
+  }, [routeCompanyId, navigate, fetchComplianceDetail]);
 
-    if (complianceRows.length === 0) return;
-
-    let periodStr = selectedDate;
+  const handleSync = async () => {
+    setSyncing(true);
     try {
-      const parts = selectedDate.split("-");
-      if (parts.length >= 2) {
-        const d = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, 1);
-        periodStr = d.toLocaleString("en-US", { month: "long", year: "numeric" });
-      }
-    } catch {
-      periodStr = selectedDate;
+      const res = await fetch(`${apiRoot}/payroll/compliances/sync/`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ company: routeCompanyId, payroll_month: payrollMonth }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Synchronization failed");
+      await fetchComplianceDetail();
+      Swal.fire({
+        icon: "success",
+        title: "Synchronized with Wage Sheet",
+        text: "Compliance records have been updated from authoritative Wage Sheet calculations.",
+        timer: 1800,
+        showConfirmButton: false,
+      });
+    } catch (err) {
+      Swal.fire("Sync Error", err.message || "Failed to synchronize", "error");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleTransition = async (targetStatus) => {
+    let reference = "";
+    let note = "";
+
+    if (targetStatus === "filed") {
+      const { value, isConfirmed } = await Swal.fire({
+        title: "Mark Return as Filed",
+        input: "text",
+        inputLabel: "Filing Reference (TRRN / ECR Ack / Challan No.) *",
+        inputPlaceholder: "e.g. TRRN1234567890",
+        showCancelButton: true,
+        inputValidator: (v) => (!v?.trim() ? "Filing reference is required" : undefined),
+      });
+      if (!isConfirmed) return;
+      reference = value.trim();
+    } else if (targetStatus === "paid") {
+      const { value, isConfirmed } = await Swal.fire({
+        title: "Mark Statutory Payment as Paid",
+        input: "text",
+        inputLabel: "Payment Reference (UTR / Bank Challan No.) *",
+        inputPlaceholder: "e.g. UTR987654321",
+        showCancelButton: true,
+        inputValidator: (v) => (!v?.trim() ? "Payment reference is required" : undefined),
+      });
+      if (!isConfirmed) return;
+      reference = value.trim();
+    } else if (targetStatus === "draft") {
+      const { value, isConfirmed } = await Swal.fire({
+        title: "Authorized Revision",
+        input: "text",
+        inputLabel: "Reason for reopening filed/paid compliance return *",
+        inputPlaceholder: "Enter authorization reason...",
+        showCancelButton: true,
+        inputValidator: (v) => (!v?.trim() ? "Authorization reason is required" : undefined),
+      });
+      if (!isConfirmed) return;
+      note = value.trim();
     }
 
-    const compName = selectedCompanyObj?.name || "Balaji Renew Infratech LLP";
-
-    // Matching identical field names across the system
-    const headers = [
-      "SR.NO",
-      "EMP CODE",
-      "UAN",
-      "MEMBER NAME",
-      "ESIC NO",
-      "PAID DAYS",
-      "GROSS WAGES",
-      "EPF WAGES",
-      "EPS WAGES",
-      "EDLI WAGES",
-      "EPF CONTRI REMITTED",
-      "EPS CONTRI REMITTED",
-      "EPF EPS DIFF REMITTED",
-      "NCP DAYS",
-      "REFUND OF ADVANCES",
-      "ESIC WAGES",
-      "EE ESIC 0.75%",
-      "ER ESIC 3.25%",
-      "TOTAL ESIC",
-      "P.TAX",
-      "LWF",
-      "TOTAL STATUTORY COMPLIANCE",
-    ];
-
-    const dataRows = complianceRows.map((r, i) => [
-      i + 1,
-      r.emp_code,
-      r.uan_no || "-",
-      r.emp_name,
-      r.esic_no || "-",
-      r.paid_days,
-      r.gross_earning,
-      r.epf_wages,
-      r.eps_wages,
-      r.edli_wages,
-      r.ee_pf_12,
-      r.er_eps_8_33,
-      r.er_epf_3_67,
-      r.ncp_days,
-      r.refund_of_advances,
-      r.esic_wages,
-      r.ee_esic_0_75,
-      r.er_esic_3_25,
-      r.total_esic,
-      r.ptax,
-      r.total_lwf,
-      r.total_compliance,
-    ]);
-
-    const totalRow = [
-      "TOTAL",
-      "",
-      "",
-      "",
-      "",
-      "",
-      totals.gross_earning,
-      totals.epf_wages,
-      totals.eps_wages,
-      totals.edli_wages,
-      totals.ee_pf_12,
-      totals.er_eps_8_33,
-      totals.er_epf_3_67,
-      totals.ncp_days,
-      0,
-      totals.esic_wages,
-      totals.ee_esic_0_75,
-      totals.er_esic_3_25,
-      totals.total_esic,
-      totals.ptax,
-      totals.total_lwf,
-      totals.total_compliance,
-    ];
-
-    const sheetData = [
-      [`STATUTORY COMPLIANCE SHEET — ${compName.toUpperCase()}`],
-      [`Period: ${periodStr}`],
-      [],
-      headers,
-      ...dataRows,
-      totalRow,
-    ];
-
-    const ws = XLSX.utils.aoa_to_sheet(sheetData);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Compliances");
-
-    const safeName = compName.replace(/[\\/:*?"<>|]/g, "_");
-    XLSX.writeFile(wb, `${periodStr} ${safeName} - Statutory Compliances.xlsx`);
+    try {
+      const res = await fetch(`${apiRoot}/payroll/compliances/transition/`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          company: routeCompanyId,
+          payroll_month: payrollMonth,
+          status: targetStatus,
+          reference,
+          note,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Status transition failed");
+      await fetchComplianceDetail();
+      Swal.fire({
+        icon: "success",
+        title: "Status Updated",
+        timer: 1500,
+        showConfirmButton: false,
+      });
+    } catch (err) {
+      Swal.fire("Validation Error", err.message || "Could not update status", "error");
+    }
   };
+
+  const handleDownloadFile = async (endpoint, filenameFallback) => {
+    try {
+      const res = await fetch(`${apiRoot}/payroll/compliances/${endpoint}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || "Download failed");
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filenameFallback;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      Swal.fire("Export Error", err.message || "Could not export file", "error");
+    }
+  };
+
+  const applicableTypes = template?.applicable_types || {
+    epfo: true,
+    esic: true,
+    pt: true,
+    lwf: true,
+  };
+  const hasCalculations = records.length > 0;
+
+  const kpis = useMemo(() => {
+    const t = batch?.summary_totals || {};
+    const eePfEsic = (Number(t.ee_pf) || 0) + (Number(t.ee_esic) || 0);
+    const erPfEsic = (Number(t.er_pf) || 0) + (Number(t.er_esic) || 0);
+    const missingTotal = (Number(t.missing_uan_count) || 0) + (Number(t.missing_esic_count) || 0);
+    return {
+      employeesCovered: Number(t.employees_covered) || 0,
+      missingTotal,
+      missingUan: Number(t.missing_uan_count) || 0,
+      missingEsic: Number(t.missing_esic_count) || 0,
+      eePfEsic,
+      erPfEsic,
+      totalPf: Number(t.total_pf) || 0,
+      totalEsic: Number(t.total_esic) || 0,
+      totalPt: Number(t.pt) || 0,
+      totalLwf: Number(t.total_lwf) || 0,
+      totalLiability: Number(t.total_statutory_liability) || 0,
+    };
+  }, [batch]);
+
+  const activeColumns = useMemo(() => {
+    const secs = template?.sections || {};
+    if (activeTab === "epfo") return (secs.epfo || []).filter((c) => c.visible !== false);
+    if (activeTab === "esic") return (secs.esic || []).filter((c) => c.visible !== false);
+    if (activeTab === "pt_lwf") {
+      return [...(secs.pt || []), ...(secs.lwf || [])].filter((c) => c.visible !== false);
+    }
+    return [
+      ...(applicableTypes.epfo ? secs.epfo || [] : []),
+      ...(applicableTypes.esic ? secs.esic || [] : []),
+      ...(applicableTypes.pt ? secs.pt || [] : []),
+      ...(applicableTypes.lwf ? secs.lwf || [] : []),
+    ].filter((c) => c.visible !== false);
+  }, [template, activeTab, applicableTypes]);
+
+  const filteredRecords = useMemo(() => {
+    return records.filter((r) => {
+      if (missingOnly) {
+        const missingUan = r.pf_applicable && !String(r.uan_number || "").trim();
+        const missingEsic = r.esic_applicable && !String(r.esic_number || "").trim();
+        if (!missingUan && !missingEsic && r.is_valid !== false) return false;
+      }
+      const q = searchQuery.trim().toLowerCase();
+      if (q) {
+        const hay = `${r.employee_code || ""} ${r.employee_name || ""} ${r.uan_number || ""} ${
+          r.esic_number || ""
+        }`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [records, missingOnly, searchQuery]);
+
+  const getCellValue = (rec, col) => {
+    const fc = col.field_code;
+    const src = rec.source_data || {};
+    const raw = src[fc] !== undefined ? src[fc] : rec[fc];
+    if (col.data_type === "currency") return formatINR(raw ?? 0);
+    if (raw === null || raw === undefined || raw === "") return "—";
+    return String(raw);
+  };
+
+  const statusMeta = STATUS_META[batch?.status] || STATUS_META.not_generated;
+  const exportSection = activeTab === "pt_lwf" ? "pt" : activeTab;
 
   return (
     <Base title="Compliances">
       <div className="space-y-4">
-        {/* Header Action Bar */}
-        <div className="bg-white px-3 py-2.5 rounded-xl shadow-xs border border-slate-200 flex flex-wrap items-center justify-between gap-2">
-          <div className="shrink-0">
-            <h2 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-              <FileSpreadsheet className="w-4 h-4 text-blue-600" />
-              <span>Compliances — {selectedCompanyObj?.name || "Select Company"}</span>
-            </h2>
-            <p className="text-[10px] text-slate-400 mt-0.5 leading-tight">
-              Auto-filled from Attendance records &amp; Employee Master Database (Statutory Compliance Format)
-            </p>
+        {/* Top Toolbar */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => navigate("/compliances")}
+              className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer shrink-0"
+              title="Back to Compliance Companies"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                  {company?.name || "Company"} — Statutory Compliances
+                </h1>
+                <span className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${statusMeta.cls}`}>
+                  {statusMeta.label}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                Source: Wage Sheet ({batch?.source_status || "not_generated"}) &bull; Ref:{" "}
+                {batch?.wagesheet_version_ref || "—"}
+              </p>
+            </div>
           </div>
 
-          {/* Action Inputs */}
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {/* Company Selector */}
-            <CustomDropdown
-              options={companies}
-              value={selectedCompanyId}
-              onChange={(val) => setSelectedCompanyId(val)}
-              placeholder="Select Company"
-              icon={Building}
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="month"
+              value={payrollMonth}
+              onChange={(e) => setPayrollMonth(e.target.value)}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 bg-white outline-none focus:border-blue-500"
             />
-
-            {/* Date/Month Picker */}
-            <div className="flex items-center gap-1 bg-slate-50 px-2 py-1 rounded-md border border-slate-200">
-              <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
-              <input
-                type={selectedCompanyObj?.salary_type === "monthly" ? "month" : "date"}
-                value={
-                  selectedCompanyObj?.salary_type === "monthly"
-                    ? selectedDate.substring(0, 7)
-                    : selectedDate
-                }
-                onChange={(e) =>
-                  setSelectedDate(
-                    selectedCompanyObj?.salary_type === "monthly"
-                      ? e.target.value + "-01"
-                      : e.target.value
-                  )
-                }
-                className="bg-transparent text-slate-700 text-xs font-medium outline-none cursor-pointer"
-              />
-            </div>
-
-            {/* Refresh Button */}
-            <button
-              onClick={fetchData}
-              className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-md transition-colors"
-              title="Refresh Data"
-            >
-              <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin text-blue-600" : ""}`} />
-            </button>
-
-            {/* Download PF ECR Button (Matches PF ECR Jun 26.xls exactly) */}
-            <button
-              type="button"
-              onClick={handleExportPF_ECR}
-              disabled={complianceRows.length === 0}
-              className="flex items-center gap-1.5 px-3 py-1 bg-[#1e40af] hover:bg-[#1d4ed8] text-white text-xs font-semibold rounded-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shadow-2xs cursor-pointer"
-              title="Download PF ECR in exact standard EPFO Excel format"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Download PF ECR</span>
-            </button>
-
-            {/* Download Full Compliance Sheet Button */}
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              disabled={complianceRows.length === 0}
-              className="flex items-center gap-1.5 px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shadow-2xs cursor-pointer"
-              title="Download Complete Statutory Compliance Sheet as Excel"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Download Sheet</span>
-            </button>
+            <ResponsiveActionBar
+              actions={[
+                {
+                  id: "sync",
+                  label: syncing ? "Syncing..." : "Sync from Wage Sheet",
+                  icon: <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />,
+                  primary: true,
+                  disabled: syncing || batch?.status === "filed" || batch?.status === "paid",
+                  onClick: handleSync,
+                  className:
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-40",
+                },
+                {
+                  id: "export_ecr",
+                  label: "Download PF ECR (.txt)",
+                  icon: <FileText className="w-3.5 h-3.5" />,
+                  disabled: !hasCalculations || !applicableTypes.epfo,
+                  onClick: () =>
+                    handleDownloadFile(
+                      `export-ecr/?company=${routeCompanyId}&payroll_month=${payrollMonth}`,
+                      `${company?.name || "Company"}_EPFO_ECR_${payrollMonth}.txt`
+                    ),
+                  className:
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold cursor-pointer disabled:opacity-40",
+                },
+                {
+                  id: "export_xlsx",
+                  label: "Download Internal Sheet (.xlsx)",
+                  icon: <FileSpreadsheet className="w-3.5 h-3.5" />,
+                  disabled: !hasCalculations,
+                  onClick: () =>
+                    handleDownloadFile(
+                      `export-xlsx/?company=${routeCompanyId}&payroll_month=${payrollMonth}&type=${exportSection}`,
+                      `${company?.name || "Company"}_${exportSection.toUpperCase()}_Compliance_${payrollMonth}.xlsx`
+                    ),
+                  className:
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-40",
+                },
+                {
+                  id: "ready",
+                  label: "Mark Ready for Filing",
+                  icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                  hidden: !["draft", "validation_required"].includes(batch?.status),
+                  onClick: () => handleTransition("ready_for_filing"),
+                  className:
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer",
+                },
+                {
+                  id: "filed",
+                  label: "Mark as Filed",
+                  icon: <Send className="w-3.5 h-3.5" />,
+                  hidden: batch?.status !== "ready_for_filing",
+                  onClick: () => handleTransition("filed"),
+                  className:
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer",
+                },
+                {
+                  id: "paid",
+                  label: "Mark as Paid",
+                  icon: <CreditCard className="w-3.5 h-3.5" />,
+                  hidden: !["filed", "payment_pending"].includes(batch?.status),
+                  onClick: () => handleTransition("paid"),
+                  className:
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold cursor-pointer",
+                },
+                {
+                  id: "reopen",
+                  label: "Authorized Revision",
+                  icon: <Unlock className="w-3.5 h-3.5" />,
+                  hidden: !["filed", "paid"].includes(batch?.status),
+                  onClick: () => handleTransition("draft"),
+                  className:
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold cursor-pointer",
+                },
+              ]}
+            />
           </div>
         </div>
 
-        {/* KPI Summary Banner */}
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-          <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Total EPF (PF)</div>
-              <div className="text-base font-bold text-slate-800">
-                ₹{totals.total_pf_contribution.toLocaleString()}
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-              <Award className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Total ESIC</div>
-              <div className="text-base font-bold text-slate-800">
-                ₹{totals.total_esic.toLocaleString()}
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-              <Wallet className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Prof. Tax (PT)</div>
-              <div className="text-base font-bold text-slate-800">
-                ₹{totals.ptax.toLocaleString()}
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
-              <Building2 className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Total LWF</div>
-              <div className="text-base font-bold text-slate-800">
-                ₹{totals.total_lwf.toLocaleString()}
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex items-center gap-3 col-span-2 md:col-span-1">
-            <div className="w-10 h-10 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-              <FileCheck className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Grand Total</div>
-              <div className="text-base font-bold text-indigo-700">
-                ₹{totals.total_compliance.toLocaleString()}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Missing UAN / Compliance Details Notice Banner */}
-        {(missingStats.missingUan > 0 || missingStats.unsaved > 0) && (
-          <div className="bg-amber-50/90 border border-amber-200/90 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-900 shadow-2xs">
-            <div className="flex items-center gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+        {/* Sync Warning / Validation Alerts */}
+        {batch?.needs_sync && (
+          <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <span>
-                <strong>{missingStats.missingUan} employee{missingStats.missingUan > 1 ? "s" : ""}</strong> do not have a UAN number
-                {missingStats.unsaved > 0 ? ` (${missingStats.unsaved} not registered in Master Data)` : ""}.
-                Statutory compliances (PF 12%, ESIC, PT, LWF) are <strong>automatically calculated &amp; deducted</strong> using standard statutory rates.
+                <strong>Synchronization Required:</strong> The source Attendance / Wage Sheet was reopened or revised.
+                Sync compliance records before filing.
               </span>
             </div>
-            <span className="text-[11px] font-semibold text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-full border border-amber-300/70 shrink-0">
-              ⚠️ Marked in table
-            </span>
+            <button
+              type="button"
+              onClick={handleSync}
+              className="px-3 py-1 rounded-md bg-amber-600 text-white font-semibold hover:bg-amber-700 shrink-0 cursor-pointer"
+            >
+              Sync Now
+            </button>
           </div>
         )}
 
-        {/* View Tabs */}
-        <div className="flex items-center gap-2 border-b border-slate-200">
-          {[
-            { id: "all", label: "All Compliances" },
-            { id: "pf", label: "EPFO / PF Return" },
-            { id: "esic", label: "ESIC Return" },
-            { id: "pt_lwf", label: "PT & LWF" },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition-all cursor-pointer ${
-                activeTab === tab.id
-                  ? "border-blue-600 text-blue-600"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        {batch?.validation_errors?.length > 0 && (
+          <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 text-xs text-rose-800 space-y-1">
+            <div className="font-bold flex items-center gap-1.5">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>Validation Warnings ({batch.validation_errors.length})</span>
+            </div>
+            <ul className="list-disc pl-5 space-y-0.5 max-h-24 overflow-y-auto">
+              {batch.validation_errors.slice(0, 6).map((err, i) => (
+                <li key={i}>{err}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* 9 Compliance KPI Cards */}
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+          <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+              <span>Employees Covered</span>
+              <Users className="w-4 h-4 text-blue-600" />
+            </div>
+            <div className="text-lg font-bold text-slate-900 mt-1">{kpis.employeesCovered}</div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setMissingOnly((m) => !m)}
+            className={`text-left bg-white rounded-xl border p-3 shadow-2xs transition-all cursor-pointer ${
+              missingOnly ? "border-rose-500 ring-2 ring-rose-500/15" : "border-slate-200 hover:border-rose-300"
+            }`}
+          >
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+              <span>Missing UAN / ESIC</span>
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+            </div>
+            <div className={`text-lg font-bold mt-1 ${kpis.missingTotal > 0 ? "text-rose-600" : "text-slate-900"}`}>
+              {kpis.missingTotal}
+            </div>
+            <div className="text-[10px] text-slate-500">
+              UAN: {kpis.missingUan} • ESIC: {kpis.missingEsic}
+            </div>
+          </button>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+              <span>Employee PF &amp; ESIC</span>
+              <IndianRupee className="w-4 h-4 text-blue-600" />
+            </div>
+            <div className="text-lg font-bold text-slate-900 mt-1">
+              {!hasCalculations ? "Not Calculated" : formatINR(kpis.eePfEsic)}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+              <span>Employer PF &amp; ESIC</span>
+              <Building2 className="w-4 h-4 text-indigo-600" />
+            </div>
+            <div className="text-lg font-bold text-indigo-900 mt-1">
+              {!hasCalculations ? "Not Calculated" : formatINR(kpis.erPfEsic)}
+            </div>
+          </div>
+
+          <div className="bg-slate-900 text-white rounded-xl border border-slate-900 p-3 shadow-sm">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-300">
+              <span>Total Statutory Liability</span>
+              <Wallet className="w-4 h-4 text-emerald-300" />
+            </div>
+            <div className="text-lg font-bold text-white mt-1">
+              {!hasCalculations ? "Not Calculated" : formatINR(kpis.totalLiability)}
+            </div>
+          </div>
         </div>
 
-        {/* Content Table Area */}
-        <div className="bg-white rounded-xl shadow-xs border border-slate-300 overflow-hidden">
-          {loading ? (
-            <div className="flex justify-center items-center h-56">
-              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs">
+            <div className="text-[11px] font-semibold uppercase text-slate-500">Total PF Liability</div>
+            <div className="text-base font-bold text-blue-800 mt-1">
+              {!applicableTypes.epfo ? "Not Applicable" : !hasCalculations ? "Not Calculated" : formatINR(kpis.totalPf)}
             </div>
-          ) : complianceRows.length === 0 ? (
-            <div className="text-center py-16 bg-slate-50 space-y-3">
-              <ShieldCheck className="w-12 h-12 mx-auto text-slate-300" />
-              <p className="text-sm font-semibold text-slate-700">
-                No saved attendance records found for{" "}
-                <strong className="text-blue-600">
-                  {selectedCompanyObj?.name || "selected company"}
-                </strong>
-                .
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs">
+            <div className="text-[11px] font-semibold uppercase text-slate-500">Total ESIC Liability</div>
+            <div className="text-base font-bold text-teal-700 mt-1">
+              {!applicableTypes.esic ? "Not Applicable" : !hasCalculations ? "Not Calculated" : formatINR(kpis.totalEsic)}
+            </div>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs">
+            <div className="text-[11px] font-semibold uppercase text-slate-500">Professional Tax</div>
+            <div className="text-base font-bold text-violet-700 mt-1">
+              {!applicableTypes.pt ? "Not Applicable" : !hasCalculations ? "Not Calculated" : formatINR(kpis.totalPt)}
+            </div>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs">
+            <div className="text-[11px] font-semibold uppercase text-slate-500">Labour Welfare Fund</div>
+            <div className="text-base font-bold text-amber-700 mt-1">
+              {!applicableTypes.lwf ? "Not Applicable" : !hasCalculations ? "Not Calculated" : formatINR(kpis.totalLwf)}
+            </div>
+          </div>
+        </div>
+
+        {/* Tabs + Search Bar */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="p-3.5 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50/50">
+            <ResponsiveTabNav
+              tabs={COMPLIANCE_TABS}
+              activeTab={activeTab}
+              onChange={setActiveTab}
+              label="Compliance return tabs"
+              className="w-full md:w-auto"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[180px] sm:w-56">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search employee, UAN, ESIC..."
+                  className="w-full pl-8 pr-3 py-1.5 border border-slate-300 rounded-lg text-xs outline-none focus:border-blue-500 bg-white"
+                />
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white">
+                <input
+                  type="checkbox"
+                  checked={missingOnly}
+                  onChange={(e) => setMissingOnly(e.target.checked)}
+                />
+                <span>Missing Docs Only</span>
+              </label>
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="py-12 text-center text-xs text-slate-500">Loading compliance records...</div>
+          ) : filteredRecords.length === 0 ? (
+            <div className="py-12 px-4 text-center text-xs text-slate-500 space-y-2">
+              <ShieldCheck className="w-10 h-10 mx-auto text-slate-300" />
+              <p className="font-semibold text-slate-700">
+                No compliance records found for {payrollMonth}.
               </p>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                When attendance is saved for this company and month in the{" "}
-                <strong>Attendance Sheet</strong> section, statutory compliances will automatically be calculated and displayed here.
-              </p>
+              <p>Ensure attendance &amp; wage sheet records exist for this month, then click Sync from Wage Sheet.</p>
             </div>
           ) : (
-            <div className="overflow-x-auto max-h-[70vh] [scrollbar-width:thin]">
-              <table className="w-full text-left text-xs whitespace-nowrap border-collapse">
-                <thead className="bg-[#eef1f6] text-slate-800 font-bold sticky top-0 z-20 shadow-2xs">
-                  <tr className="border-b border-slate-300 text-[11px] uppercase tracking-wider text-center bg-slate-200/70">
-                    {activeTab === "pf" ? (
-                      <th colSpan={12} className="py-2.5 px-3 bg-[#1e40af] text-white font-bold tracking-wider text-center">
-                        EPFO STATUTORY RETURN (ECR FORMAT) — {selectedCompanyObj?.name || "BALAJI INFRA"}
-                      </th>
-                    ) : (
-                      <>
-                        <th colSpan={5} className="py-2 px-3 border-r border-slate-300 bg-slate-200 text-slate-800">
-                          MEMBER DETAILS
-                        </th>
-                        {activeTab === "all" && (
-                          <>
-                            <th colSpan={4} className="py-2 px-3 border-r border-slate-300 bg-blue-100/70 text-blue-900">
-                              PF (EPFO ECR)
-                            </th>
-                            <th colSpan={3} className="py-2 px-3 border-r border-slate-300 bg-emerald-100/70 text-emerald-900">
-                              ESIC
-                            </th>
-                            <th colSpan={2} className="py-2 px-3 border-r border-slate-300 bg-purple-100/70 text-purple-900">
-                              PT & LWF
-                            </th>
-                            <th colSpan={1} className="py-2 px-3 bg-indigo-100/70 text-indigo-900">
-                              TOTAL
-                            </th>
-                          </>
+            <>
+              {/* Mobile Expandable Cards (< md) */}
+              <div className="md:hidden divide-y divide-slate-200">
+                {filteredRecords.map((r, idx) => {
+                  const key = r.id || r.employee_code || idx;
+                  const isExpanded = !!expandedCards[key];
+                  return (
+                    <div key={key} className="p-3.5 space-y-2.5 bg-white">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-mono font-semibold text-slate-500">
+                            {r.employee_code} &bull; UAN: {r.uan_number || "Missing"}
+                          </div>
+                          <div className="text-sm font-bold text-slate-900 truncate mt-0.5">{r.employee_name}</div>
+                        </div>
+                        {r.is_valid === false ? (
+                          <span className="px-2 py-0.5 text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 rounded">
+                            Check Docs
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+                            Valid
+                          </span>
                         )}
-                        {activeTab === "esic" && (
-                          <th colSpan={5} className="py-2 px-3 bg-emerald-100/70 text-emerald-900">
-                            ESIC MONTHLY RETURN DETAILS
-                          </th>
-                        )}
-                        {activeTab === "pt_lwf" && (
-                          <th colSpan={4} className="py-2 px-3 bg-purple-100/70 text-purple-900">
-                            PROFESSIONAL TAX & LABOUR WELFARE FUND
-                          </th>
-                        )}
-                      </>
-                    )}
-                  </tr>
-                  <tr className="border-b border-slate-300 bg-slate-100 text-[11px]">
-                    <th className="py-2.5 px-3 text-center w-12 font-bold bg-slate-200/80">SR</th>
+                      </div>
 
-                    {/* Tab: PF - Exactly matching screenshot and PF ECR Jun 26.xls */}
-                    {activeTab === "pf" ? (
-                      <>
-                        <th className="py-2.5 px-3 bg-[#1e40af] text-white font-bold tracking-wide min-w-[130px]">UAN</th>
-                        <th className="py-2.5 px-3 bg-[#1e40af] text-white font-bold tracking-wide min-w-[200px]">MEMBER NAME</th>
-                        <th className="py-2.5 px-3 text-right bg-[#1e40af] text-white font-bold tracking-wide min-w-[110px]">GROSS WAGES</th>
-                        <th className="py-2.5 px-3 text-right bg-[#1e40af] text-white font-bold tracking-wide min-w-[110px]">EPF WAGES</th>
-                        <th className="py-2.5 px-3 text-right bg-[#1e40af] text-white font-bold tracking-wide min-w-[110px]">EPS WAGES</th>
-                        <th className="py-2.5 px-3 text-right bg-[#1e40af] text-white font-bold tracking-wide min-w-[110px]">EDLI WAGES</th>
-                        <th className="py-2.5 px-3 text-right bg-[#1e40af] text-white font-bold tracking-wide min-w-[140px]">EPF CONTRI REMITTED</th>
-                        <th className="py-2.5 px-3 text-right bg-[#1e40af] text-white font-bold tracking-wide min-w-[140px]">EPS CONTRI REMITTED</th>
-                        <th className="py-2.5 px-3 text-right bg-[#1e40af] text-white font-bold tracking-wide min-w-[150px]">EPF EPS DIFF REMITTED</th>
-                        <th className="py-2.5 px-3 text-center bg-[#1e40af] text-white font-bold tracking-wide min-w-[90px]">NCP DAYS</th>
-                        <th className="py-2.5 px-3 text-center bg-[#1e40af] text-white font-bold tracking-wide min-w-[140px]">REFUND OF ADVANCES</th>
-                      </>
-                    ) : (
-                      <>
-                        <th className="py-2.5 px-3">EMP CODE</th>
-                        <th className="py-2.5 px-3 min-w-[160px]">NAME</th>
-                        <th className="py-2.5 px-3 min-w-[120px]">UAN</th>
-                        <th className="py-2.5 px-3 border-r border-slate-300 min-w-[120px]">ESIC NO</th>
+                      <div className="grid grid-cols-3 gap-2 bg-slate-50 rounded-lg p-2 border border-slate-100 text-center text-xs">
+                        <div>
+                          <div className="text-[10px] text-slate-400">Gross</div>
+                          <div className="font-semibold text-slate-800">{formatINR(r.gross_wages)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400">PF (EE+ER)</div>
+                          <div className="font-semibold text-blue-800">
+                            {formatINR(Number(r.ee_pf || 0) + Number(r.er_pf || 0))}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400">ESIC (EE+ER)</div>
+                          <div className="font-semibold text-teal-700">
+                            {formatINR(Number(r.ee_esic || 0) + Number(r.er_esic || 0))}
+                          </div>
+                        </div>
+                      </div>
 
-                        {/* Tab: ALL */}
-                        {activeTab === "all" && (
-                          <>
-                            <th className="py-2.5 px-3 text-right bg-blue-50/50 font-bold">GROSS WAGES</th>
-                            <th className="py-2.5 px-3 text-right bg-blue-50/50 font-bold">EPF WAGES</th>
-                            <th className="py-2.5 px-3 text-right bg-blue-50/50 font-bold">EPF CONTRI REMITTED</th>
-                            <th className="py-2.5 px-3 text-right border-r border-slate-300 bg-blue-50/50 font-bold">EPS CONTRI REMITTED</th>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedCards((prev) => ({ ...prev, [key]: !prev[key] }))}
+                        className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700"
+                      >
+                        <span>{isExpanded ? "Hide Breakdown" : `View All Fields (${activeColumns.length})`}</span>
+                        {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                      </button>
 
-                            <th className="py-2.5 px-3 text-right bg-emerald-50/50 font-bold">ESIC WAGES</th>
-                            <th className="py-2.5 px-3 text-right bg-emerald-50/50 font-bold">EE (0.75%)</th>
-                            <th className="py-2.5 px-3 text-right border-r border-slate-300 bg-emerald-50/50 font-bold">ER (3.25%)</th>
-
-                            <th className="py-2.5 px-3 text-right bg-purple-50/50 font-bold">P.TAX</th>
-                            <th className="py-2.5 px-3 text-right border-r border-slate-300 bg-purple-50/50 font-bold">LWF</th>
-
-                            <th className="py-2.5 px-3 text-right bg-indigo-50/70 font-extrabold text-indigo-950">TOTAL COMPLIANCE</th>
-                          </>
-                        )}
-
-                        {/* Tab: ESIC */}
-                        {activeTab === "esic" && (
-                          <>
-                            <th className="py-2.5 px-3 text-right bg-emerald-50/50">PAID DAYS</th>
-                            <th className="py-2.5 px-3 text-right bg-emerald-50/50">ESIC WAGES</th>
-                            <th className="py-2.5 px-3 text-right bg-emerald-50/50">EE ESIC (0.75%)</th>
-                            <th className="py-2.5 px-3 text-right bg-emerald-50/50">ER ESIC (3.25%)</th>
-                            <th className="py-2.5 px-3 text-right bg-emerald-100 font-extrabold text-emerald-950">TOTAL ESIC (4%)</th>
-                          </>
-                        )}
-
-                        {/* Tab: PT & LWF */}
-                        {activeTab === "pt_lwf" && (
-                          <>
-                            <th className="py-2.5 px-3 text-right bg-purple-50/50">GROSS SALARY</th>
-                            <th className="py-2.5 px-3 text-right bg-purple-50/50">P.TAX DEDUCTION</th>
-                            <th className="py-2.5 px-3 text-right bg-purple-50/50">LWF EMPLOYEE</th>
-                            <th className="py-2.5 px-3 text-right bg-purple-100 font-extrabold text-purple-950">TOTAL LWF (100)</th>
-                          </>
-                        )}
-                      </>
-                    )}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {complianceRows.map((r, i) => (
-                    <tr key={r.id || i} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-2 px-3 text-center text-slate-500 font-medium">{i + 1}</td>
-
-                      {/* Tab: PF (ECR Format matching screenshot) */}
-                      {activeTab === "pf" ? (
-                        <>
-                          <td className="py-2 px-3 font-mono">
-                            {r.hasUan ? (
-                              <span className="font-semibold text-slate-800">{r.uan_no}</span>
-                            ) : (
-                              <span
-                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200 shadow-2xs"
-                                title="UAN missing — statutory PF deducted at standard rate"
-                              >
-                                <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
-                                Pending UAN
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 font-medium text-slate-800 uppercase">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span>{r.emp_name}</span>
-                              {!r.hasUan && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 text-[9px] font-semibold text-amber-700 bg-amber-50 px-1 py-0.2 rounded border border-amber-200 lowercase tracking-normal"
-                                  title="No UAN number"
-                                >
-                                  <AlertTriangle className="w-2.5 h-2.5 text-amber-500 shrink-0" />
-                                  no uan
-                                </span>
-                              )}
+                      {isExpanded && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                          {activeColumns.map((col, cIdx) => (
+                            <div
+                              key={`${key}_${col.field_code}_${cIdx}`}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-50 border border-slate-100 text-xs"
+                            >
+                              <span className="text-slate-500 truncate">{col.label}</span>
+                              <span className="font-semibold text-slate-800 shrink-0">{getCellValue(r, col)}</span>
                             </div>
-                          </td>
-                          <td className="py-2 px-3 text-right font-medium text-slate-700">{r.gross_earning.toLocaleString()}</td>
-                          <td className="py-2 px-3 text-right font-medium text-slate-700">{r.epf_wages.toLocaleString()}</td>
-                          <td className="py-2 px-3 text-right font-medium text-slate-700">{r.eps_wages.toLocaleString()}</td>
-                          <td className="py-2 px-3 text-right font-medium text-slate-700">{r.edli_wages.toLocaleString()}</td>
-                          <td className="py-2 px-3 text-right font-semibold text-blue-700">{r.ee_pf_12.toLocaleString()}</td>
-                          <td className="py-2 px-3 text-right font-medium text-slate-700">{r.er_eps_8_33.toLocaleString()}</td>
-                          <td className="py-2 px-3 text-right font-medium text-slate-700">{r.er_epf_3_67.toLocaleString()}</td>
-                          <td className="py-2 px-3 text-center font-medium text-slate-700">{r.ncp_days}</td>
-                          <td className="py-2 px-3 text-center font-medium text-slate-700">{r.refund_of_advances}</td>
-                        </>
-                      ) : (
-                        <>
-                          <td className="py-2 px-3 font-mono font-semibold text-slate-800">{r.emp_code}</td>
-                          <td className="py-2 px-3 font-medium text-slate-800">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span>{r.emp_name}</span>
-                              {!r.hasUan && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200"
-                                  title="Missing UAN number — compliance calculated & deducted"
-                                >
-                                  <AlertTriangle className="w-2.5 h-2.5 text-amber-500 shrink-0" />
-                                  No UAN
-                                </span>
-                              )}
-                              {!r.isSavedInSystem && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-rose-700 bg-rose-50 px-1.5 py-0.2 rounded border border-rose-200"
-                                  title="Unsaved in Master Data — compliance calculated & deducted"
-                                >
-                                  <AlertCircle className="w-2.5 h-2.5 text-rose-500 shrink-0" />
-                                  Unsaved
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="py-2 px-3 font-mono">
-                            {r.hasUan ? (
-                              <span className="text-slate-700 font-medium">{r.uan_no}</span>
-                            ) : (
-                              <span
-                                className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-50/90 px-1.5 py-0.5 rounded border border-amber-200"
-                                title="UAN missing — statutory PF deducted at standard rate"
-                              >
-                                <AlertTriangle className="w-2.5 h-2.5 text-amber-500 shrink-0" />
-                                Pending UAN
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 font-mono border-r border-slate-200">
-                            {r.hasEsic ? (
-                              <span className="text-slate-700 font-medium">{r.esic_no}</span>
-                            ) : (
-                              <span
-                                className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-50/90 px-1.5 py-0.5 rounded border border-amber-200"
-                                title="ESIC missing — statutory ESIC deducted at standard rate"
-                              >
-                                <AlertTriangle className="w-2.5 h-2.5 text-amber-500 shrink-0" />
-                                Pending ESIC
-                              </span>
-                            )}
-                          </td>
-
-                          {/* Tab: ALL */}
-                          {activeTab === "all" && (
-                            <>
-                              <td className="py-2 px-3 text-right font-medium text-slate-700 bg-blue-50/20">{r.gross_earning.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-medium text-slate-700 bg-blue-50/20">{r.epf_wages.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-semibold text-blue-700 bg-blue-50/20">{r.ee_pf_12.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-semibold text-blue-800 border-r border-slate-200 bg-blue-50/20">{r.er_eps_8_33.toLocaleString()}</td>
-
-                              <td className="py-2 px-3 text-right font-medium text-slate-700 bg-emerald-50/20">{r.esic_wages.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-semibold text-emerald-700 bg-emerald-50/20">{r.ee_esic_0_75.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-semibold text-emerald-800 border-r border-slate-200 bg-emerald-50/20">{r.er_esic_3_25.toLocaleString()}</td>
-
-                              <td className="py-2 px-3 text-right font-medium text-purple-700 bg-purple-50/20">{r.ptax.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-medium text-purple-800 border-r border-slate-200 bg-purple-50/20">{r.total_lwf.toLocaleString()}</td>
-
-                              <td className="py-2 px-3 text-right font-bold text-indigo-700 bg-indigo-50/30">{r.total_compliance.toLocaleString()}</td>
-                            </>
-                          )}
-
-                          {/* Tab: ESIC */}
-                          {activeTab === "esic" && (
-                            <>
-                              <td className="py-2 px-3 text-right font-medium text-slate-700 bg-emerald-50/20">{r.paid_days}</td>
-                              <td className="py-2 px-3 text-right font-medium text-slate-700 bg-emerald-50/20">{r.esic_wages.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-semibold text-emerald-700 bg-emerald-50/20">{r.ee_esic_0_75.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-semibold text-emerald-800 bg-emerald-50/20">{r.er_esic_3_25.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-bold text-emerald-800 bg-emerald-100/40">{r.total_esic.toLocaleString()}</td>
-                            </>
-                          )}
-
-                          {/* Tab: PT & LWF */}
-                          {activeTab === "pt_lwf" && (
-                            <>
-                              <td className="py-2 px-3 text-right font-medium text-slate-700 bg-purple-50/20">{r.gross_earning.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-semibold text-purple-700 bg-purple-50/20">{r.ptax.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-medium text-purple-700 bg-purple-50/20">{r.lwf_ee.toLocaleString()}</td>
-                              <td className="py-2 px-3 text-right font-bold text-purple-800 bg-purple-100/40">{r.total_lwf.toLocaleString()}</td>
-                            </>
-                          )}
-                        </>
+                          ))}
+                        </div>
                       )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Dynamic Table (md+) */}
+              <div className="hidden md:block overflow-x-auto max-h-[68vh]">
+                <table className="w-full text-left text-xs whitespace-nowrap border-collapse">
+                  <thead className="sticky top-0 z-10">
+                    <tr className="border-b border-slate-300 text-[10px] uppercase tracking-wider">
+                      <th className="py-2.5 px-3 bg-slate-100 text-slate-700 font-bold">#</th>
+                      <th className="py-2.5 px-3 bg-slate-100 text-slate-700 font-bold">Status</th>
+                      {activeColumns.map((col, idx) => (
+                        <th
+                          key={`${col.field_code}_${idx}`}
+                          style={{ backgroundColor: col.color || "#1e40af", color: "#ffffff" }}
+                          className={`py-2.5 px-3 font-bold ${
+                            col.align === "right"
+                              ? "text-right"
+                              : col.align === "center"
+                                ? "text-center"
+                                : "text-left"
+                          }`}
+                        >
+                          {col.label}
+                        </th>
+                      ))}
                     </tr>
-                  ))}
-                </tbody>
-
-                {/* Table Footer with Totals */}
-                <tfoot className="bg-slate-100 font-bold text-slate-900 border-t-2 border-slate-300 text-xs sticky bottom-0 z-10 shadow-md">
-                  <tr>
-                    {activeTab === "pf" ? (
-                      <>
-                        <td className="py-2.5 px-3 text-center font-bold text-slate-800 bg-blue-100/60">—</td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-800 bg-blue-100/60">—</td>
-                        <td className="py-2.5 px-3 font-bold text-slate-900 bg-blue-100/60">TOTAL ({complianceRows.length})</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-slate-900 bg-blue-100/60">{totals.gross_earning.toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-slate-900 bg-blue-100/60">{totals.epf_wages.toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-slate-900 bg-blue-100/60">{totals.eps_wages.toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-slate-900 bg-blue-100/60">{totals.edli_wages.toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-blue-800 bg-blue-100/60">{totals.ee_pf_12.toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-slate-900 bg-blue-100/60">{totals.er_eps_8_33.toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-slate-900 bg-blue-100/60">{totals.er_epf_3_67.toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-center font-bold text-slate-900 bg-blue-100/60">{totals.ncp_days}</td>
-                        <td className="py-2.5 px-3 text-center font-bold text-slate-900 bg-blue-100/60">0</td>
-                      </>
-                    ) : (
-                      <>
-                        <td colSpan={5} className="py-2.5 px-3 text-right uppercase tracking-wider border-r border-slate-300">
-                          Total ({complianceRows.length} Employees)
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {filteredRecords.map((r, rIdx) => (
+                      <tr key={r.id || rIdx} className="hover:bg-slate-50">
+                        <td className="py-2 px-3 text-slate-500">{rIdx + 1}</td>
+                        <td className="py-2 px-3">
+                          {r.is_valid === false ? (
+                            <span
+                              title={(r.validation_issues || []).join("; ")}
+                              className="px-2 py-0.5 text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 rounded"
+                            >
+                              Check Docs
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+                              Valid
+                            </span>
+                          )}
                         </td>
-
-                        {/* Tab: ALL */}
-                        {activeTab === "all" && (
-                          <>
-                            <td className="py-2.5 px-3 text-right font-bold text-slate-800 bg-blue-100/50">{totals.gross_earning.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-bold text-slate-800 bg-blue-100/50">{totals.epf_wages.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-bold text-blue-700 bg-blue-100/50">{totals.ee_pf_12.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-bold text-blue-900 border-r border-slate-300 bg-blue-100/50">{totals.er_eps_8_33.toLocaleString()}</td>
-
-                            <td className="py-2.5 px-3 text-right font-bold text-slate-800 bg-emerald-100/50">{totals.esic_wages.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-bold text-emerald-700 bg-emerald-100/50">{totals.ee_esic_0_75.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-bold text-emerald-900 border-r border-slate-300 bg-emerald-100/50">{totals.er_esic_3_25.toLocaleString()}</td>
-
-                            <td className="py-2.5 px-3 text-right font-bold text-purple-800 bg-purple-100/50">{totals.ptax.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-bold text-purple-900 border-r border-slate-300 bg-purple-100/50">{totals.total_lwf.toLocaleString()}</td>
-
-                            <td className="py-2.5 px-3 text-right font-black text-indigo-900 bg-indigo-100/70 text-sm">₹{totals.total_compliance.toLocaleString()}</td>
-                          </>
-                        )}
-
-                        {/* Tab: ESIC */}
-                        {activeTab === "esic" && (
-                          <>
-                            <td className="py-2.5 px-3 text-right font-bold text-slate-800 bg-emerald-100/50">-</td>
-                            <td className="py-2.5 px-3 text-right font-bold text-slate-800 bg-emerald-100/50">{totals.esic_wages.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-bold text-emerald-700 bg-emerald-100/50">{totals.ee_esic_0_75.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-bold text-emerald-800 bg-emerald-100/50">{totals.er_esic_3_25.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-black text-emerald-950 bg-emerald-200/60">₹{totals.total_esic.toLocaleString()}</td>
-                          </>
-                        )}
-
-                        {/* Tab: PT & LWF */}
-                        {activeTab === "pt_lwf" && (
-                          <>
-                            <td className="py-2.5 px-3 text-right font-bold text-slate-800 bg-purple-100/50">{totals.gross_earning.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-bold text-purple-800 bg-purple-100/50">{totals.ptax.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-bold text-purple-700 bg-purple-100/50">{totals.lwf_ee.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right font-black text-purple-950 bg-purple-200/60">₹{totals.total_lwf.toLocaleString()}</td>
-                          </>
-                        )}
-                      </>
-                    )}
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+                        {activeColumns.map((col, cIdx) => (
+                          <td
+                            key={`${r.id || rIdx}_${col.field_code}_${cIdx}`}
+                            className={`py-2 px-3 text-slate-700 ${
+                              col.align === "right"
+                                ? "text-right"
+                                : col.align === "center"
+                                  ? "text-center"
+                                  : "text-left"
+                            }`}
+                          >
+                            {getCellValue(r, col)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       </div>

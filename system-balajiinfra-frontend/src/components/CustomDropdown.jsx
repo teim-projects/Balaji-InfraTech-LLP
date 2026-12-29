@@ -103,7 +103,7 @@ export default function CustomDropdown({
       {/* Popover Dropdown */}
       {isOpen && (
         <div
-          className={`absolute top-full left-0 mt-1.5 z-50 min-w-[200px] w-max max-w-[280px] bg-white rounded-xl shadow-xl border border-slate-200/90 py-1.5 overflow-hidden animate-in fade-in zoom-in-95 duration-100 ${menuClassName}`}
+          className={`absolute top-full left-0 mt-1.5 z-50 min-w-[200px] w-max max-w-[min(280px,calc(100vw-2rem))] bg-white rounded-xl shadow-xl border border-slate-200/90 py-1.5 overflow-hidden animate-in fade-in zoom-in-95 duration-100 ${menuClassName}`}
         >
           {/* Optional Search Box */}
           {showSearch && (

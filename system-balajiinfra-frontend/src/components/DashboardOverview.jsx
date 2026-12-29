@@ -458,13 +458,13 @@ export default function DashboardOverview({ employeeList = [] }) {
 
   const activeData = viewMode === "months" ? monthlyData : yearlyData;
 
-  // Chart Geometry - wide full-width layout matching top box
-  const chartWidth = 720;
-  const chartHeight = 85;
-  const paddingLeft = 32;
-  const paddingRight = 20;
-  const paddingTop = 12;
-  const paddingBottom = 20;
+  // Chart Geometry - plot-only SVG coordinates (axes & dots rendered as crisp HTML)
+  const chartWidth = 1000;
+  const chartHeight = 200;
+  const paddingLeft = 0;
+  const paddingRight = 0;
+  const paddingTop = 14;
+  const paddingBottom = 10;
   const plotWidth = chartWidth - paddingLeft - paddingRight;
   const plotHeight = chartHeight - paddingTop - paddingBottom;
 
@@ -474,12 +474,19 @@ export default function DashboardOverview({ employeeList = [] }) {
 
   const chartPoints = useMemo(() => {
     return activeData.map((item, idx) => {
-      const x =
-        paddingLeft +
-        (idx / Math.max(activeData.length - 1, 1)) * plotWidth;
-      const ratio = (item.count - minVal) / (roundedMax - minVal || 1);
-      const y = paddingTop + plotHeight - ratio * plotHeight;
-      return { x, y, label: item.label, count: item.count, index: idx };
+      const ratioX = idx / Math.max(activeData.length - 1, 1);
+      const x = paddingLeft + ratioX * plotWidth;
+      const ratioY = (item.count - minVal) / (roundedMax - minVal || 1);
+      const y = paddingTop + plotHeight - ratioY * plotHeight;
+      return {
+        x,
+        y,
+        xPct: ratioX * 100,
+        yPct: (y / chartHeight) * 100,
+        label: item.label,
+        count: item.count,
+        index: idx,
+      };
     });
   }, [activeData, roundedMax, plotWidth, plotHeight]);
 
@@ -930,132 +937,131 @@ export default function DashboardOverview({ employeeList = [] }) {
           </div>
         </div>
 
-        {/* Full Width SVG Chart */}
-        <div className="relative w-full pt-1">
-          <svg
-            viewBox={`0 0 ${chartWidth} ${chartHeight}`}
-            className="w-full h-28 sm:h-32 overflow-visible"
-            preserveAspectRatio="none"
-            onMouseLeave={() => setHoveredPoint(null)}
-          >
-            <defs>
-              <linearGradient id="skyAreaGradientFull" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#0284c7" stopOpacity="0.25" />
-                <stop offset="80%" stopColor="#38bdf8" stopOpacity="0.04" />
-                <stop offset="100%" stopColor="#ffffff" stopOpacity="0.00" />
-              </linearGradient>
-            </defs>
+        {/* Full Width Responsive Chart (Crisp HTML Axes + Non-Scaling SVG Curve) */}
+        <div className="relative w-full pt-3 pb-1">
+          <div className="flex items-stretch">
+            {/* Y-Axis Labels */}
+            <div className="w-8 sm:w-10 flex flex-col justify-between text-right pr-2.5 py-1 text-[11px] font-semibold text-slate-400 select-none shrink-0">
+              <span>{roundedMax}</span>
+              <span>{Math.round(minVal + 0.5 * (roundedMax - minVal))}</span>
+              <span>{minVal}</span>
+            </div>
 
-            {/* Horizontal Gridlines */}
-            {[0, 0.5, 1].map((ratio, i) => {
-              const yPos = paddingTop + plotHeight - ratio * plotHeight;
-              const valueLabel = Math.round(minVal + ratio * (roundedMax - minVal));
-              return (
-                <g key={i}>
-                  <line
-                    x1={paddingLeft}
-                    y1={yPos}
-                    x2={chartWidth - paddingRight}
-                    y2={yPos}
-                    stroke="#f1f5f9"
-                    strokeWidth="1"
-                    strokeDasharray={ratio === 0 ? "0" : "2 2"}
-                  />
-                  <text
-                    x={paddingLeft - 6}
-                    y={yPos + 3}
-                    textAnchor="end"
-                    fontSize="8"
-                    fontWeight="bold"
-                    fill="#94a3b8"
+            {/* Plot Area */}
+            <div
+              className="relative flex-1 h-36 sm:h-44"
+              onMouseLeave={() => setHoveredPoint(null)}
+            >
+              <svg
+                viewBox={`0 0 ${chartWidth} ${chartHeight}`}
+                className="w-full h-full overflow-visible"
+                preserveAspectRatio="none"
+              >
+                <defs>
+                  <linearGradient id="skyAreaGradientFull" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#0284c7" stopOpacity="0.22" />
+                    <stop offset="80%" stopColor="#38bdf8" stopOpacity="0.04" />
+                    <stop offset="100%" stopColor="#ffffff" stopOpacity="0.00" />
+                  </linearGradient>
+                </defs>
+
+                {/* Horizontal Gridlines */}
+                {[0, 0.5, 1].map((ratio, i) => {
+                  const yPos = paddingTop + plotHeight - ratio * plotHeight;
+                  return (
+                    <line
+                      key={i}
+                      x1={0}
+                      y1={yPos}
+                      x2={chartWidth}
+                      y2={yPos}
+                      stroke={ratio === 0 ? "#e2e8f0" : "#f1f5f9"}
+                      strokeWidth="1"
+                      strokeDasharray={ratio === 0 ? "0" : "4 4"}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  );
+                })}
+
+                <path d={areaPath} fill="url(#skyAreaGradientFull)" />
+
+                <path
+                  d={curvePath}
+                  fill="none"
+                  stroke="#0284c7"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+              </svg>
+
+              {/* Crisp Circular Data Point Markers */}
+              {chartPoints.map((pt, i) => {
+                const isHovered = hoveredPoint?.index === i;
+                return (
+                  <button
+                    key={pt.label}
+                    type="button"
+                    aria-label={`${pt.label}: ${pt.count} joined`}
+                    onMouseEnter={() => setHoveredPoint(pt)}
+                    onFocus={() => setHoveredPoint(pt)}
+                    style={{ left: `${pt.xPct}%`, top: `${pt.yPct}%` }}
+                    className="absolute -translate-x-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center cursor-pointer focus:outline-none group z-10"
                   >
-                    {valueLabel}
-                  </text>
-                </g>
-              );
-            })}
+                    <span
+                      className={`rounded-full bg-white border-2 border-sky-600 transition-all duration-150 ${
+                        isHovered
+                          ? "w-3.5 h-3.5 ring-4 ring-sky-500/20 scale-110"
+                          : "w-2.5 h-2.5 group-hover:w-3 group-hover:h-3"
+                      }`}
+                    />
+                  </button>
+                );
+              })}
 
-            <path d={areaPath} fill="url(#skyAreaGradientFull)" />
+              {/* Crisp HTML Tooltip */}
+              {hoveredPoint && (
+                <div
+                  style={{
+                    left: `${hoveredPoint.xPct}%`,
+                    top: `${Math.max(8, hoveredPoint.yPct)}%`,
+                  }}
+                  className={`absolute -translate-y-[calc(100%+10px)] pointer-events-none z-20 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white shadow-lg border border-slate-700/60 whitespace-nowrap transition-all duration-100 ${
+                    hoveredPoint.index === 0
+                      ? "translate-x-0"
+                      : hoveredPoint.index === chartPoints.length - 1
+                        ? "-translate-x-full"
+                        : "-translate-x-1/2"
+                  }`}
+                >
+                  <div className="text-[10px] font-semibold text-slate-400 leading-none">
+                    {hoveredPoint.label}
+                  </div>
+                  <div className="text-xs font-bold text-white mt-0.5 leading-none">
+                    +{hoveredPoint.count} Joined
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
 
-            <path
-              d={curvePath}
-              fill="none"
-              stroke="#0284c7"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-
+          {/* X-Axis Labels */}
+          <div className="pl-8 sm:pl-10 flex items-center justify-between pt-2 select-none">
             {chartPoints.map((pt, i) => {
               const isHovered = hoveredPoint?.index === i;
               return (
-                <g key={pt.label}>
-                  <circle
-                    cx={pt.x}
-                    cy={pt.y}
-                    r="12"
-                    fill="transparent"
-                    className="cursor-pointer"
-                    onMouseEnter={() => setHoveredPoint(pt)}
-                  />
-                  <circle
-                    cx={pt.x}
-                    cy={pt.y}
-                    r={isHovered ? 4.5 : 2.5}
-                    fill="#ffffff"
-                    stroke="#0284c7"
-                    strokeWidth={isHovered ? 2.5 : 1.8}
-                    className="transition-all duration-150 pointer-events-none"
-                  />
-                  <text
-                    x={pt.x}
-                    y={chartHeight - 4}
-                    textAnchor="middle"
-                    fontSize="8.5"
-                    fontWeight={isHovered ? "bold" : "600"}
-                    fill={isHovered ? "#0369a1" : "#64748b"}
-                    className="pointer-events-none select-none"
-                  >
-                    {pt.label}
-                  </text>
-                </g>
+                <span
+                  key={pt.label}
+                  className={`text-[10px] sm:text-[11px] font-semibold transition-colors ${
+                    isHovered ? "text-sky-700 font-bold" : "text-slate-500"
+                  }`}
+                >
+                  {pt.label}
+                </span>
               );
             })}
-
-            {hoveredPoint && (
-              <g className="pointer-events-none">
-                <rect
-                  x={Math.max(paddingLeft, Math.min(hoveredPoint.x - 40, chartWidth - paddingRight - 80))}
-                  y={Math.max(1, hoveredPoint.y - 24)}
-                  width="80"
-                  height="21"
-                  rx="4"
-                  fill="#0f172a"
-                  fillOpacity="0.95"
-                />
-                <text
-                  x={Math.max(paddingLeft, Math.min(hoveredPoint.x - 40, chartWidth - paddingRight - 80)) + 40}
-                  y={Math.max(1, hoveredPoint.y - 24) + 10}
-                  textAnchor="middle"
-                  fill="#94a3b8"
-                  fontSize="8"
-                  fontWeight="bold"
-                >
-                  {hoveredPoint.label}
-                </text>
-                <text
-                  x={Math.max(paddingLeft, Math.min(hoveredPoint.x - 40, chartWidth - paddingRight - 80)) + 40}
-                  y={Math.max(1, hoveredPoint.y - 24) + 18}
-                  textAnchor="middle"
-                  fill="#ffffff"
-                  fontSize="9"
-                  fontWeight="black"
-                >
-                  +{hoveredPoint.count} Joined
-                </text>
-              </g>
-            )}
-          </svg>
+          </div>
         </div>
           </div>
 

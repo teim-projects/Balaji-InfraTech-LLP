@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Company, WageSheet, PayrollFormula, Employee_detail, AttendanceRecord
+from .models import Company, WageSheet, Employee_detail, AttendanceRecord
 
 @admin.register(Company)
 class CompanyAdmin(admin.ModelAdmin):
@@ -11,11 +11,6 @@ class WageSheetAdmin(admin.ModelAdmin):
     list_display = ('id', 'name', 'company', 'is_active', 'created_at')
     list_filter = ('company',)
     search_fields = ('name',)
-
-@admin.register(PayrollFormula)
-class PayrollFormulaAdmin(admin.ModelAdmin):
-    list_display = ('id', 'wage_sheet', 'target_field', 'base_field', 'operator', 'percentage_or_value')
-    list_filter = ('wage_sheet',)
 
 @admin.register(Employee_detail)
 class EmployeeDetailAdmin(admin.ModelAdmin):

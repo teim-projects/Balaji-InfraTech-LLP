@@ -18,12 +18,16 @@ import ResetPasswordConfirm from "./components/ResetPasswordConfirm";
 import Sidebar from "./components/Sidebar";
 import Accounts from "./pages/Accounts";
 import Companies from "./pages/Companies";
+import CompanyView from "./pages/CompanyView";
 import RegisterCompany from "./pages/RegisterCompany";
 import AttendanceCompany from "./pages/AttendanceCompany";
 import Employees from "./pages/Employees";
+import ComplianceCompanies from "./pages/ComplianceCompanies";
 import CompliancesPage from "./pages/Compliances";
 import AttendancePage from "./pages/Attendance";
+import WageSheetCompanies from "./pages/WageSheetCompanies";
 import WageSheetPage from "./pages/WageSheet";
+import PayrollCompanies from "./pages/PayrollCompanies";
 import PayrollPage from "./pages/Payroll";
 import MasterData from "./pages/MasterData";
 
@@ -45,6 +49,25 @@ function AppRoutes() {
     setSidebarOpen(false);
   }, [location.pathname]);
 
+  useEffect(() => {
+    if (!sidebarOpen) {
+      document.body.style.overflow = "";
+      return;
+    }
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setSidebarOpen(false);
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [sidebarOpen]);
+
   const handleMenuClick = () => {
     if (window.innerWidth >= 768) {
       setIsCollapsed((prev) => !prev);
@@ -64,7 +87,7 @@ function AppRoutes() {
         </header>
       )}
 
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 overflow-hidden min-w-0">
         {!hideNavbar && (
           <aside
             className={`hidden md:block ${isCollapsed ? "w-20" : "w-64"
@@ -77,11 +100,11 @@ function AppRoutes() {
         <main
           className={
             hideNavbar
-              ? "flex-1 flex items-center justify-center overflow-auto"
-              : "flex-1 p-6 overflow-auto"
+              ? "flex-1 min-w-0 flex items-center justify-center overflow-y-auto overflow-x-hidden"
+              : "flex-1 min-w-0 p-2 sm:p-4 md:p-6 overflow-y-auto overflow-x-hidden"
           }
         >
-          <div className="w-full h-full">
+          <div className="w-full h-full min-w-0">
             <Routes>
               <Route
                 path="/"
@@ -113,6 +136,7 @@ function AppRoutes() {
               />
               <Route path="/accounts" element={<Accounts />} />
               <Route path="/companies" element={<Companies />} />
+              <Route path="/companies/view/:id" element={<CompanyView />} />
               <Route path="/companies/register" element={<RegisterCompany />} />
               <Route path="/companies/edit/:id" element={<RegisterCompany />} />
 
@@ -124,15 +148,18 @@ function AppRoutes() {
               <Route path="/attendance/company/:id" element={<AttendanceCompany />} />
 
               {/* Wage Sheet & Payroll */}
-              <Route path="/wage-sheet" element={<WageSheetPage />} />
-              <Route path="/payroll" element={<PayrollPage />} />
+              <Route path="/wage-sheet" element={<WageSheetCompanies />} />
+              <Route path="/wage-sheet/company/:id" element={<WageSheetPage />} />
+              <Route path="/payroll" element={<PayrollCompanies />} />
+              <Route path="/payroll/:id" element={<PayrollPage />} />
 
               {/* Compliances */}
-              <Route path="/compliances" element={<CompliancesPage />} />
+              <Route path="/compliances" element={<ComplianceCompanies />} />
+              <Route path="/compliances/:id" element={<CompliancesPage />} />
 
               {/* Master Data */}
               <Route path="/master-data" element={<MasterData />} />
-              <Route path="/master-data/formulas" element={<MasterData />} />
+              <Route path="/master-data/formulas" element={<Navigate to="/master-data" replace />} />
               <Route path="/master-data/companies" element={<Companies />} />
               <Route path="/master-data/employees" element={<Employees />} />
             </Routes>

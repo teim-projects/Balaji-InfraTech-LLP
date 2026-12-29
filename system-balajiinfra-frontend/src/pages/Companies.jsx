@@ -26,7 +26,32 @@ import {
   ShieldCheck,
   UserCheck,
   Trash2,
+  LayoutGrid,
+  List,
+  MoreVertical,
+  Power,
+  CheckCircle2,
+  AlertTriangle,
+  Settings,
+  ArrowRight,
+  RefreshCw,
 } from "lucide-react";
+
+const READINESS_META = {
+  ready: { label: "Ready", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  pending: { label: "Pending", cls: "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100" },
+  invalid: { label: "Invalid", cls: "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100" },
+  not_applicable: { label: "Not Applicable", cls: "bg-slate-100 text-slate-500 border-slate-200" },
+};
+
+const READINESS_ITEMS = [
+  { key: "salary_structure", label: "Salary Structure", section: "employee_statutory_formula" },
+  { key: "attendance_template", label: "Attendance Template", section: "attendance_template" },
+  { key: "wagesheet_template", label: "Wage Sheet Template", section: "wage_sheet_template" },
+  { key: "compliance_template", label: "Compliance Template", section: "compliance_template" },
+  { key: "billing_config", label: "Billing Config", section: "billing_config" },
+  { key: "salary_slip_template", label: "Salary Slip", section: "salary_slip_template" },
+];
 
 export default function Companies() {
   const navigate = useNavigate();
@@ -57,10 +82,22 @@ export default function Companies() {
   // Individual worker detail modal
   const [selectedWorkerDetail, setSelectedWorkerDetail] = useState(null);
 
-  // pagination for companies list
+  // pagination & directory state
   const [currentPage, setCurrentPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const PAGE_SIZE_FALLBACK = 10;
+  const PAGE_SIZE = 9;
+  const [kpis, setKpis] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [readinessFilter, setReadinessFilter] = useState("all");
+  const [viewMode, setViewMode] = useState(
+    () => localStorage.getItem("companies_view_mode") || "grid"
+  );
+  const [openMenuId, setOpenMenuId] = useState(null);
+
+  const handleSetViewMode = (mode) => {
+    setViewMode(mode);
+    localStorage.setItem("companies_view_mode", mode);
+  };
 
   const handleOpenHistory = useCallback(async (company) => {
     setSelectedHistoryCompany(company);
@@ -304,7 +341,7 @@ export default function Companies() {
     return filteredMonthWorkers.slice(start, start + VIEWER_PAGE_SIZE);
   }, [filteredMonthWorkers, viewerPage, VIEWER_PAGE_SIZE]);
 
-  const fetchData = useCallback(async (page = 1) => {
+  const fetchData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -315,11 +352,7 @@ export default function Companies() {
         "";
       if (!token) throw new Error("No bearer token found.");
 
-      const params = new URLSearchParams();
-      params.set("page", String(page));
-
-      const url = `${API_URL}?${params.toString()}`;
-      const res = await fetch(url, {
+      const res = await fetch(`${API_URL}directory/`, {
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
@@ -332,49 +365,85 @@ export default function Companies() {
       }
 
       const data = await res.json();
-      if (data && Array.isArray(data.results)) {
-        setRows(data.results);
-        const count = Number.isFinite(data.count) ? data.count : data.results.length;
-        const pageSize = data.results.length || PAGE_SIZE_FALLBACK;
-        const calculatedPages = Math.max(1, Math.ceil(count / pageSize));
-
-        setRows(data.results);
-        setTotalPages(calculatedPages);
-
-        if (page > calculatedPages && calculatedPages > 0) {
-          setCurrentPage(calculatedPages);
-        } else {
-          setCurrentPage(page);
-        }
-      } else if (Array.isArray(data)) {
-        setRows(data);
-        setTotalPages(Math.max(1, Math.ceil(data.length / PAGE_SIZE_FALLBACK)));
-        setCurrentPage(1);
-      } else {
-        throw new Error("Unexpected API response format");
-      }
+      setKpis(data.kpis || null);
+      setRows(Array.isArray(data.companies) ? data.companies : []);
     } catch (err) {
       console.error(err);
-      setError(err.message);
+      setError(err.message || "Failed to load companies directory");
     } finally {
       setLoading(false);
     }
   }, [API_URL]);
 
   useEffect(() => {
-    fetchData(currentPage);
-  }, [fetchData, currentPage]);
+    fetchData();
+    const onRefresh = () => fetchData();
+    window.addEventListener("focus", onRefresh);
+    window.addEventListener("master-data-changed", onRefresh);
+    return () => {
+      window.removeEventListener("focus", onRefresh);
+      window.removeEventListener("master-data-changed", onRefresh);
+    };
+  }, [fetchData]);
 
-  const handleDelete = useCallback(async (id) => {
+  useEffect(() => {
+    const closeMenu = () => setOpenMenuId(null);
+    if (openMenuId !== null) {
+      document.addEventListener("click", closeMenu);
+      return () => document.removeEventListener("click", closeMenu);
+    }
+  }, [openMenuId]);
+
+  const handleToggleActive = useCallback(
+    async (company) => {
+      const nextActive = !company.is_active;
+      const result = await Swal.fire({
+        title: nextActive ? "Activate Company?" : "Deactivate Company?",
+        text: nextActive
+          ? `Activate "${company.name}" for active payroll operations?`
+          : `Deactivate "${company.name}"? Historical records will be preserved.`,
+        icon: "question",
+        showCancelButton: true,
+        confirmButtonText: nextActive ? "Activate" : "Deactivate",
+      });
+      if (!result.isConfirmed) return;
+
+      try {
+        const token =
+          localStorage.getItem("access") ||
+          localStorage.getItem("access_token") ||
+          localStorage.getItem("token") ||
+          "";
+        const res = await fetch(`${API_URL}${company.id}/`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ is_active: nextActive }),
+        });
+        if (!res.ok) throw new Error("Failed to update company status");
+        window.dispatchEvent(new Event("master-data-changed"));
+        fetchData();
+      } catch (err) {
+        Swal.fire("Error", err.message || "Could not update status", "error");
+      }
+    },
+    [API_URL, fetchData]
+  );
+
+  const handleDelete = useCallback(async (company) => {
     try {
       const result = await Swal.fire({
-        title: "Are you sure?",
-        text: "You won't be able to revert this!",
+        title: `Delete "${company.name}"?`,
+        text: company.has_dependent_records
+          ? "This company has assigned employees or historical records and cannot be permanently deleted."
+          : "This action cannot be undone.",
         icon: "warning",
         showCancelButton: true,
         confirmButtonColor: "#d33",
         cancelButtonColor: "#3085d6",
-        confirmButtonText: "Yes, delete it!",
+        confirmButtonText: "Delete",
       });
 
       if (!result.isConfirmed) return;
@@ -385,7 +454,7 @@ export default function Companies() {
         localStorage.getItem("token") ||
         "";
 
-      const res = await fetch(`${API_URL}${id}/`, {
+      const res = await fetch(`${API_URL}${company.id}/`, {
         method: "DELETE",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -398,112 +467,478 @@ export default function Companies() {
       }
 
       Swal.fire("Deleted!", "Company has been deleted.", "success");
-      
-      if (rows.length === 1 && currentPage > 1) {
-        setCurrentPage(prev => prev - 1);
-      } else {
-        fetchData(currentPage);
-      }
+      window.dispatchEvent(new Event("master-data-changed"));
+      fetchData();
     } catch (err) {
       console.error("Delete Error:", err);
-      Swal.fire("Error", err.message || "Failed to delete", "error");
+      Swal.fire("Cannot Delete", err.message || "Failed to delete", "error");
     }
-  }, [API_URL, currentPage, rows.length, fetchData]);
+  }, [API_URL, fetchData]);
 
-  const columns = [
-    { key: "sr", label: "Sr.No", render: (_, idx) => (currentPage - 1) * PAGE_SIZE_FALLBACK + (idx + 1) },
-    { key: "name", label: "Company Name", render: (r) => r.name || "-" },
-    { key: "address", label: "Address", render: (r) => r.address || "-" },
-    { key: "vendor", label: "Vendor", render: (r) => r.vendor || "-" },
-    { key: "gst", label: "GST", render: (r) => r.gst || "-" },
-    {
-      key: "billing",
-      label: "Billing Configuration",
-      render: (r) => (
-        <div className="flex flex-wrap gap-1 text-[11px] max-w-xs">
-          <span className="px-1.5 py-0.5 bg-purple-50 text-purple-700 border border-purple-200 rounded font-medium">
-            PF: {r.pf != null ? `${r.pf}%` : "13%"}
-          </span>
-          <span className="px-1.5 py-0.5 bg-purple-50 text-purple-700 border border-purple-200 rounded font-medium">
-            ESIC: {r.esic != null ? `${r.esic}%` : "3.25%"}
-          </span>
-          <span className="px-1.5 py-0.5 bg-purple-50 text-purple-700 border border-purple-200 rounded font-medium">
-            LWF: ₹{r.lwf != null ? r.lwf : "75"}
-          </span>
-          <span className="px-1.5 py-0.5 bg-purple-50 text-purple-700 border border-purple-200 rounded font-medium">
-            Uniform: ₹{r.uniform_charge != null ? r.uniform_charge : "300"}
-          </span>
-          <span className="px-1.5 py-0.5 bg-purple-50 text-purple-700 border border-purple-200 rounded font-medium">
-            Admin: {r.admin_charge != null ? `${r.admin_charge}%` : "7%"}
-          </span>
-        </div>
-      )
-    },
-    {
-      key: "actions",
-      label: "Actions",
-      render: (r) => (
-        <div className="flex gap-2">
-          <button
-            onClick={() => navigate(`/companies/edit/${r.id}`)}
-            className="px-2 py-1 bg-sky-100 text-sky-700 rounded hover:bg-sky-200 transition-colors"
-            title="Edit Company"
-          >
-            <MdEdit />
-          </button>
-          <button
-            onClick={() => handleOpenHistory(r)}
-            className="px-2 py-1 bg-purple-100 text-purple-700 rounded hover:bg-purple-200 transition-colors cursor-pointer"
-            title="Company History & Master RBU"
-          >
-            <History className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => handleDelete(r.id)}
-            className="px-2 py-1 bg-red-100 text-red-700 rounded hover:bg-red-200 transition-colors"
-            title="Delete Company"
-          >
-            <MdDelete />
-          </button>
-        </div>
-      )
-    },
-  ];
+  const filteredCompanies = useMemo(() => {
+    return rows.filter((c) => {
+      const q = searchQuery.trim().toLowerCase();
+      if (q) {
+        const hay = `${c.name || ""} ${c.address || ""} ${c.vendor || ""} ${c.gst || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (statusFilter === "active" && !c.is_active) return false;
+      if (statusFilter === "inactive" && c.is_active) return false;
+      if (readinessFilter !== "all" && c.readiness?.overall !== readinessFilter) return false;
+      return true;
+    });
+  }, [rows, searchQuery, statusFilter, readinessFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredCompanies.length / PAGE_SIZE));
+  const pagedCompanies = useMemo(() => {
+    const start = (currentPage - 1) * PAGE_SIZE;
+    return filteredCompanies.slice(start, start + PAGE_SIZE);
+  }, [filteredCompanies, currentPage]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, statusFilter, readinessFilter]);
+
+  const renderReadinessPill = (companyId, item, statusVal) => {
+    const meta = READINESS_META[statusVal] || READINESS_META.pending;
+    if (statusVal === "not_applicable") {
+      return (
+        <span
+          key={item.key}
+          className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${meta.cls}`}
+        >
+          {item.label}: {meta.label}
+        </span>
+      );
+    }
+    return (
+      <button
+        key={item.key}
+        type="button"
+        onClick={() => navigate(`/companies/view/${companyId}?section=${item.section}`)}
+        className={`px-2 py-0.5 text-[10px] font-semibold rounded border cursor-pointer transition-colors ${meta.cls}`}
+        title={`Open ${item.label}`}
+      >
+        {item.label}: {meta.label}
+      </button>
+    );
+  };
 
   return (
     <Base title="Companies">
-      <div className="space-y-6">
-        <div className="bg-white p-4 rounded-md shadow flex items-center justify-between">
+      <div className="space-y-4">
+        {/* 1. Compact Page Header */}
+        <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="text-xl font-bold text-slate-800">Companies</h2>
-            <p className="text-sm text-slate-500 mt-1">Manage all registered companies and billing details.</p>
+            <h1 className="text-base sm:text-lg font-bold text-slate-900">Companies</h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Manage registered companies, workforce assignments, and template readiness.
+            </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             <button
-              onClick={() => navigate('/companies/register')}
-              className="flex items-center gap-2 px-4 py-2 rounded-md bg-blue-600 text-white font-medium hover:bg-blue-700 transition-colors shadow-sm"
+              type="button"
+              onClick={fetchData}
+              className="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 cursor-pointer"
+              title="Refresh directory"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-blue-600" : ""}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate("/companies/register")}
+              className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold text-xs hover:bg-blue-700 transition-colors shadow-xs whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              Add Company
+              <span>Add Company</span>
             </button>
           </div>
         </div>
 
-        <TableView
-          columns={columns}
-          rows={rows}
-          loading={loading}
-          error={error}
-          page={currentPage}
-          totalPages={totalPages}
-          onPageChange={(p) => {
-            if (p < 1 || p > totalPages) {
-              console.warn(`Invalid page ${p}. Total pages: ${totalPages}`);
-              return;
-            }
-            setCurrentPage(p);
-          }}
-        />
+        {/* Error Banner */}
+        {error && (
+          <div className="bg-rose-50 border border-rose-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-800">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={fetchData}
+              className="px-3 py-1 rounded bg-rose-600 text-white font-semibold cursor-pointer self-start sm:self-auto"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* 2. Four Responsive KPI Cards */}
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+              <span>Total Companies</span>
+              <Building className="w-4 h-4 text-blue-600" />
+            </div>
+            <div className="text-xl font-bold text-slate-900 mt-1.5">
+              {loading ? "…" : kpis ? kpis.total_companies : "—"}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+              <span>Active Companies</span>
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            </div>
+            <div className="text-xl font-bold text-emerald-700 mt-1.5">
+              {loading ? "…" : kpis ? kpis.active_companies : "—"}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+              <span>Assigned Employees</span>
+              <Users className="w-4 h-4 text-indigo-600" />
+            </div>
+            <div className="text-xl font-bold text-indigo-900 mt-1.5">
+              {loading ? "…" : kpis ? kpis.assigned_employees : "—"}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+              <span>Pending Configurations</span>
+              <Settings className="w-4 h-4 text-amber-600" />
+            </div>
+            <div className="text-xl font-bold text-amber-700 mt-1.5">
+              {loading ? "…" : kpis ? kpis.companies_with_pending_configs : "—"}
+            </div>
+          </div>
+        </div>
+
+        {/* 3. Search, Filters & View Toggle */}
+        <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 flex-1">
+            <div className="relative flex-1 min-w-[200px] sm:max-w-xs">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search name, address, vendor, GST..."
+                className="w-full pl-8 pr-3 py-1.5 border border-slate-300 rounded-lg text-xs outline-none focus:border-blue-500"
+              />
+            </div>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 bg-white outline-none focus:border-blue-500"
+            >
+              <option value="all">All Statuses</option>
+              <option value="active">Active Only</option>
+              <option value="inactive">Inactive Only</option>
+            </select>
+
+            <select
+              value={readinessFilter}
+              onChange={(e) => setReadinessFilter(e.target.value)}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 bg-white outline-none focus:border-blue-500"
+            >
+              <option value="all">All Readiness</option>
+              <option value="ready">Ready</option>
+              <option value="pending">Pending Setup</option>
+              <option value="invalid">Invalid Config</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200 self-start md:self-auto">
+            <button
+              type="button"
+              onClick={() => handleSetViewMode("grid")}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer transition-all ${
+                viewMode === "grid"
+                  ? "bg-white text-blue-700 shadow-2xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>Grid</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSetViewMode("list")}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer transition-all ${
+                viewMode === "list"
+                  ? "bg-white text-blue-700 shadow-2xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              <span>List</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 4. Directory Content (Grid View Default / List View) */}
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="bg-white rounded-xl border border-slate-200 p-5 h-56 animate-pulse" />
+            ))}
+          </div>
+        ) : pagedCompanies.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-xs text-slate-500">
+            No companies match your search or filters.
+          </div>
+        ) : viewMode === "grid" ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {pagedCompanies.map((c) => {
+              const overallMeta = READINESS_META[c.readiness?.overall] || READINESS_META.pending;
+              return (
+                <div
+                  key={c.id}
+                  className="bg-white rounded-xl border border-slate-200 shadow-2xs hover:shadow-md hover:border-blue-300 transition-all p-4 flex flex-col justify-between gap-3.5 relative"
+                >
+                  {/* Card Top */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600 shrink-0">
+                        <Building className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h2 className="text-sm font-bold text-slate-900 truncate" title={c.name}>
+                          {c.name}
+                        </h2>
+                        <p className="text-xs text-slate-500 truncate mt-0.5" title={c.address || c.vendor}>
+                          {c.address || c.vendor || "Location not specified"}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`px-2 py-0.5 text-[10px] font-semibold rounded-full border ${
+                          c.is_active
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : "bg-slate-100 text-slate-500 border-slate-200"
+                        }`}
+                      >
+                        {c.is_active ? "Active" : "Inactive"}
+                      </span>
+
+                      <div className="relative" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => setOpenMenuId((prev) => (prev === c.id ? null : c.id))}
+                          className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          title="More actions"
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </button>
+                        {openMenuId === c.id && (
+                          <div className="absolute right-0 mt-1 w-44 rounded-xl border border-slate-200 bg-white shadow-lg py-1 z-30 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                handleToggleActive(c);
+                              }}
+                              className="w-full flex items-center gap-2 px-3 py-2 text-left text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              <Power className="w-3.5 h-3.5" />
+                              <span>{c.is_active ? "Deactivate" : "Activate"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                handleDelete(c);
+                              }}
+                              className="w-full flex items-center gap-2 px-3 py-2 text-left text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete Company</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Assigned Employees + Overall Readiness */}
+                  <div className="flex items-center justify-between gap-2 bg-slate-50 rounded-lg px-3 py-2 border border-slate-100">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <Users className="w-3.5 h-3.5 text-blue-600" />
+                      <span>{c.total_employees ?? 0} Assigned Employees</span>
+                    </div>
+                    <span className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${overallMeta.cls}`}>
+                      {overallMeta.label}
+                    </span>
+                  </div>
+
+                  {/* Clickable Configuration Readiness Pills */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {READINESS_ITEMS.map((item) =>
+                      renderReadinessPill(c.id, item, c.readiness?.[item.key])
+                    )}
+                  </div>
+
+                  {/* Actions Footer */}
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/companies/view/${c.id}`)}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-blue-700 text-white text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>View Company</span>
+                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/companies/edit/${c.id}`)}
+                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                        title="Edit Company"
+                      >
+                        <MdEdit className="w-3.5 h-3.5 text-sky-600" />
+                        <span className="sm:hidden">Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenHistory(c)}
+                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                        title="Company History & Records"
+                      >
+                        <History className="w-3.5 h-3.5 text-purple-600" />
+                        <span className="sm:hidden">History</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          /* Compact List View */
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left whitespace-nowrap">
+                <thead className="bg-slate-100 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-600">
+                  <tr>
+                    <th className="py-2.5 px-3.5">Company Name</th>
+                    <th className="py-2.5 px-3.5">Location</th>
+                    <th className="py-2.5 px-3.5 text-center">Employees</th>
+                    <th className="py-2.5 px-3.5 text-center">Status</th>
+                    <th className="py-2.5 px-3.5 text-center">Configuration Readiness</th>
+                    <th className="py-2.5 px-3.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pagedCompanies.map((c) => {
+                    const overallMeta = READINESS_META[c.readiness?.overall] || READINESS_META.pending;
+                    return (
+                      <tr key={c.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-3.5 font-semibold text-slate-900">{c.name}</td>
+                        <td className="py-2.5 px-3.5 text-slate-600 max-w-[220px] truncate">
+                          {c.address || c.vendor || "—"}
+                        </td>
+                        <td className="py-2.5 px-3.5 text-center">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-bold">
+                            <Users className="w-3 h-3" />
+                            <span>{c.total_employees ?? 0}</span>
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3.5 text-center">
+                          <span
+                            className={`px-2 py-0.5 text-[10px] font-semibold rounded-full border ${
+                              c.is_active
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : "bg-slate-100 text-slate-500 border-slate-200"
+                            }`}
+                          >
+                            {c.is_active ? "Active" : "Inactive"}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3.5 text-center">
+                          <span className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${overallMeta.cls}`}>
+                            {overallMeta.label}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3.5">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/companies/view/${c.id}`)}
+                              className="px-2.5 py-1 rounded bg-slate-900 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+                            >
+                              View
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/companies/edit/${c.id}`)}
+                              className="p-1.5 rounded bg-sky-50 text-sky-700 hover:bg-sky-100 cursor-pointer"
+                              title="Edit"
+                            >
+                              <MdEdit className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenHistory(c)}
+                              className="p-1.5 rounded bg-purple-50 text-purple-700 hover:bg-purple-100 cursor-pointer"
+                              title="History"
+                            >
+                              <History className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleActive(c)}
+                              className="p-1.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+                              title={c.is_active ? "Deactivate" : "Activate"}
+                            >
+                              <Power className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(c)}
+                              className="p-1.5 rounded bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Pagination */}
+        {totalPages > 1 && (
+          <div className="bg-white rounded-xl border border-slate-200 px-4 py-2.5 flex items-center justify-between text-xs text-slate-600">
+            <span>
+              Page {currentPage} of {totalPages} ({filteredCompanies.length} companies)
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1 border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
+              >
+                Prev
+              </button>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="px-2.5 py-1 border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Monthly History Modal: Rows based on Month (e.g. August-Sept) with View & Download Actions */}

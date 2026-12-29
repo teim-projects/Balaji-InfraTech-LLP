@@ -321,7 +321,7 @@ export function getAllFormulas() {
     }
     const parsed = JSON.parse(raw);
     const defaults = getDefaultFormulas();
-    
+
     // Merge stored values with defaults to guarantee all keys exist
     const merged = {};
     for (const [moduleId, modConfig] of Object.entries(defaults)) {
@@ -383,4 +383,100 @@ export function resetModuleFormulas(moduleId) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
   window.dispatchEvent(new CustomEvent("formula-config-changed", { detail: { moduleId } }));
   return current[moduleId];
+}
+
+const COMPANY_STORAGE_PREFIX = "balaji_company_formulas_";
+
+/**
+ * Retrieve all formulas for a specific company, merging:
+ * global defaults -> localStorage company cache -> companyObj.formulas (DB) -> company billing fields.
+ */
+export function getCompanyAllFormulas(companyObj) {
+  const base = getAllFormulas();
+  if (!companyObj) return base;
+
+  const companyId = typeof companyObj === "object" ? companyObj.id : companyObj;
+  let localCompany = {};
+  if (companyId) {
+    try {
+      const raw = localStorage.getItem(`${COMPANY_STORAGE_PREFIX}${companyId}`);
+      if (raw) localCompany = JSON.parse(raw) || {};
+    } catch {
+      localCompany = {};
+    }
+  }
+
+  const dbFormulas =
+    typeof companyObj === "object" && companyObj.formulas && typeof companyObj.formulas === "object"
+      ? companyObj.formulas
+      : {};
+
+  const merged = {};
+  for (const modKey of Object.keys(base)) {
+    merged[modKey] = {
+      ...base[modKey],
+      ...(localCompany[modKey] || {}),
+      ...(dbFormulas[modKey] || {}),
+    };
+  }
+
+  // Keep company billing fields aligned with wage_sheet defaults if not explicitly set in formulas
+  if (typeof companyObj === "object") {
+    const wsDb = dbFormulas.wage_sheet || {};
+    if (wsDb.pf_employer_pct === undefined && companyObj.pf !== null && companyObj.pf !== undefined && companyObj.pf !== "") {
+      merged.wage_sheet.pf_employer_pct = parseFloat(companyObj.pf);
+    }
+    if (wsDb.esic_employer_pct === undefined && companyObj.esic !== null && companyObj.esic !== undefined && companyObj.esic !== "") {
+      merged.wage_sheet.esic_employer_pct = parseFloat(companyObj.esic);
+    }
+    if (wsDb.service_charge_pct === undefined && companyObj.admin_charge !== null && companyObj.admin_charge !== undefined && companyObj.admin_charge !== "") {
+      merged.wage_sheet.service_charge_pct = parseFloat(companyObj.admin_charge);
+    }
+  }
+
+  return merged;
+}
+
+/**
+ * Get formula values for a specific company & module.
+ */
+export function getCompanyModuleFormulas(companyObj, moduleId) {
+  const all = getCompanyAllFormulas(companyObj);
+  return all[moduleId] || getDefaultFormulas()[moduleId] || {};
+}
+
+/**
+ * Save formula values for a specific company & module (isolated per company).
+ */
+export function saveCompanyModuleFormulas(companyId, moduleId, updatedValues, fullState = null) {
+  if (!companyId) return saveModuleFormulas(moduleId, updatedValues);
+  let current = {};
+  try {
+    const raw = localStorage.getItem(`${COMPANY_STORAGE_PREFIX}${companyId}`);
+    if (raw) current = JSON.parse(raw) || {};
+  } catch {
+    current = {};
+  }
+
+  const base = fullState || getAllFormulas();
+  const next = {
+    ...base,
+    ...current,
+    [moduleId]: {
+      ...(base[moduleId] || {}),
+      ...(current[moduleId] || {}),
+      ...updatedValues,
+    },
+  };
+  localStorage.setItem(`${COMPANY_STORAGE_PREFIX}${companyId}`, JSON.stringify(next));
+  window.dispatchEvent(new CustomEvent("formula-config-changed", { detail: { companyId, moduleId, updatedValues } }));
+  return next;
+}
+
+/**
+ * Reset a single module's formulas for a specific company back to factory defaults.
+ */
+export function resetCompanyModuleFormulas(companyId, moduleId) {
+  const defaults = getDefaultFormulas();
+  return saveCompanyModuleFormulas(companyId, moduleId, defaults[moduleId]);
 }
