@@ -516,10 +516,14 @@ export default function BillingConfigSection({ companyId, companyName, baseApi, 
                 <input
                   type="text"
                   value={editingComp.code || ""}
-                  onChange={(e) => setEditingComp({ ...editingComp, code: e.target.value })}
-                  disabled={!editingComp._isNew}
+                  onChange={(e) =>
+                    setEditingComp({
+                      ...editingComp,
+                      code: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"),
+                    })
+                  }
                   placeholder="auto_from_name"
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md font-mono disabled:bg-slate-100"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md font-mono bg-white"
                 />
               </div>
               <div>

@@ -202,9 +202,20 @@ export default function AttendanceTemplateBuilder({
       Swal.fire("Validation", "Heading Name is required.", "warning");
       return;
     }
-    const finalCode = (colForm.field_code || toFieldCode(colForm.label)).trim().toLowerCase().replace(/\s+/g, "_");
+    const finalCode = (colForm.field_code || toFieldCode(colForm.label))
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, "_")
+      .replace(/^_+|_+$/g, "");
     if (!finalCode) {
       Swal.fire("Validation", "Unique Internal Field Code is required.", "warning");
+      return;
+    }
+    const duplicate = columns.some(
+      (c, i) => i !== editingIdx && (c.field_code || toFieldCode(c.label)) === finalCode
+    );
+    if (duplicate) {
+      Swal.fire("Validation", `Field code "${finalCode}" is already used by another column.`, "warning");
       return;
     }
     const isIdentifierCol =
@@ -229,7 +240,15 @@ export default function AttendanceTemplateBuilder({
     };
     setColumns((prev) => {
       if (editingIdx !== null && editingIdx >= 0) {
-        return prev.map((c, i) => (i === editingIdx ? normalized : c));
+        const oldCode = prev[editingIdx]?.field_code || toFieldCode(prev[editingIdx]?.label);
+        const renameRegex = oldCode && oldCode !== finalCode ? new RegExp(`\\b${oldCode}\\b`, "g") : null;
+        return prev.map((c, i) => {
+          if (i === editingIdx) return normalized;
+          if (renameRegex && c.formula_expression) {
+            return { ...c, formula_expression: c.formula_expression.replace(renameRegex, finalCode) };
+          }
+          return c;
+        });
       }
       return [...prev, normalized];
     });
@@ -589,11 +608,13 @@ export default function AttendanceTemplateBuilder({
                   type="text"
                   required
                   value={colForm.field_code}
-                  readOnly={editingIdx !== null}
-                  onChange={(e) => setColForm((p) => ({ ...p, field_code: toFieldCode(e.target.value) }))}
-                  className={`w-full px-3 py-1.5 border border-slate-300 rounded-md font-mono ${
-                    editingIdx !== null ? "bg-slate-100 text-slate-600" : ""
-                  }`}
+                  onChange={(e) =>
+                    setColForm((p) => ({
+                      ...p,
+                      field_code: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"),
+                    }))
+                  }
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-md font-mono bg-white text-slate-800"
                 />
               </div>
 

@@ -165,12 +165,24 @@ export default function AttendanceCompany() {
   const groupedHeaders = useMemo(() => {
     const groups = [];
     activeColumns.forEach((col) => {
-      const grp = col.group || "";
+      const grp = (col.group || "").trim();
+      if (!grp) {
+        groups.push({
+          isSingleMain: true,
+          col,
+          group: "",
+          color: getAttColColor(col),
+          fontColor: col.font_color || "#ffffff",
+          span: 1,
+        });
+        return;
+      }
       const last = groups[groups.length - 1];
-      if (last && last.group === grp) {
+      if (last && !last.isSingleMain && last.group === grp) {
         last.span += 1;
       } else {
         groups.push({
+          isSingleMain: false,
           group: grp,
           color: getAttColColor(col),
           fontColor: col.font_color || "#ffffff",
@@ -486,16 +498,33 @@ export default function AttendanceCompany() {
   };
 
   const handleConfirmAddEmployee = async () => {
-    if (!lookedUpEmp) return;
-    const duplicate = rows.some(
-      (r) =>
-        (r.employee_id && r.employee_id === lookedUpEmp.id) ||
-        (lookedUpEmp.balaji_emp_code &&
-          String(r.employee_code).toLowerCase() === String(lookedUpEmp.balaji_emp_code).toLowerCase())
-    );
+    const rawIdent = empLookupCode.trim();
+    if (!lookedUpEmp && !rawIdent) return;
+
+    const isUnregistered = !lookedUpEmp;
+    const duplicate = rows.some((r) => {
+      if (lookedUpEmp?.id && r.employee_id && r.employee_id === lookedUpEmp.id) return true;
+      const codeToCheck = (lookedUpEmp?.balaji_emp_code || rawIdent).toLowerCase();
+      return codeToCheck && String(r.employee_code || "").toLowerCase() === codeToCheck;
+    });
     if (duplicate) {
-      Swal.fire("Duplicate Prevented", `${lookedUpEmp.name} is already in this attendance sheet.`, "warning");
+      Swal.fire(
+        "Duplicate Prevented",
+        `${lookedUpEmp?.name || rawIdent} is already in this attendance sheet.`,
+        "warning"
+      );
       return;
+    }
+
+    const initialValues = {};
+    if (isUnregistered) {
+      activeColumns.forEach((col) => {
+        const fc = col.field_code;
+        const fmap = col.field_mapping || fc;
+        if (col.column_type === "employee_master" && ["balaji_emp_code", "employee_code", "hrms_id"].includes(fmap)) {
+          initialValues[fc] = rawIdent;
+        }
+      });
     }
 
     const res = await fetch(`${apiRoot}/payroll/attendance-batches/calculate-row/`, {
@@ -504,22 +533,23 @@ export default function AttendanceCompany() {
       body: JSON.stringify({
         company: Number(id),
         columns: activeColumns,
-        values: {},
-        employee_data: lookedUpEmp,
+        values: initialValues,
+        employee_data: lookedUpEmp || { balaji_emp_code: rawIdent },
       }),
     });
-    const calc = res.ok ? await res.json() : { values: {}, errors: [] };
+    const calc = res.ok ? await res.json() : { values: initialValues, errors: [] };
 
     setRows((prev) => [
       ...prev,
       {
-        _rowKey: `emp_${lookedUpEmp.id}_${Date.now()}`,
-        employee_id: lookedUpEmp.id,
-        employee_code: lookedUpEmp.balaji_emp_code || "",
-        hrms_id: lookedUpEmp.hrms_id || "",
-        employee_name: lookedUpEmp.name || "",
-        employee_data: lookedUpEmp,
-        values: calc.values || {},
+        _rowKey: isUnregistered ? `unreg_${rawIdent}_${Date.now()}` : `emp_${lookedUpEmp.id}_${Date.now()}`,
+        employee_id: lookedUpEmp?.id || null,
+        is_unregistered: isUnregistered,
+        employee_code: lookedUpEmp?.balaji_emp_code || rawIdent,
+        hrms_id: lookedUpEmp?.hrms_id || "",
+        employee_name: lookedUpEmp?.name || "",
+        employee_data: lookedUpEmp || null,
+        values: calc.values || initialValues,
         overrides: {},
         errors: calc.errors || [],
       },
@@ -528,6 +558,7 @@ export default function AttendanceCompany() {
     setShowAddEmpModal(false);
     setEmpLookupCode("");
     setLookedUpEmp(null);
+    setEmpLookupError("");
   };
 
   const handleLoadAllEmployees = async () => {
@@ -1381,6 +1412,14 @@ export default function AttendanceCompany() {
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {(!row.employee_id || row.is_unregistered) && (
+                          <span
+                            title="Not registered in this company's Employee Master"
+                            className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-100 text-amber-800 border-amber-300"
+                          >
+                            Not Registered
+                          </span>
+                        )}
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border capitalize ${statusPill}`}>
                           {rowStatus}
                         </span>
@@ -1475,46 +1514,66 @@ export default function AttendanceCompany() {
             <table className="w-full text-xs text-left border-collapse whitespace-nowrap">
               <thead className="sticky top-0 z-20">
                 <tr>
-                  {groupedHeaders.map((g, i) => (
-                    <th
-                      key={`${g.group}_${i}`}
-                      colSpan={g.span}
-                      style={{ backgroundColor: g.color, color: g.fontColor }}
-                      className="px-3 py-2 text-center font-bold uppercase tracking-wider border-r border-white/20 text-[11px]"
-                    >
-                      {g.group}
-                    </th>
-                  ))}
+                  {groupedHeaders.map((g, i) => {
+                    if (g.isSingleMain) {
+                      const colWidth = Math.max(80, Number(g.col.width || 110));
+                      return (
+                        <th
+                          key={`main_${g.col.field_code}_${i}`}
+                          rowSpan={2}
+                          style={{
+                            backgroundColor: g.color,
+                            color: g.fontColor,
+                            minWidth: `${colWidth}px`,
+                          }}
+                          className="px-2.5 py-2 text-center font-bold border-r border-white/20 text-xs align-middle"
+                        >
+                          {g.col.label}
+                          {g.col.required && <span className="text-rose-300 ml-0.5">*</span>}
+                        </th>
+                      );
+                    }
+                    return (
+                      <th
+                        key={`${g.group}_${i}`}
+                        colSpan={g.span}
+                        style={{ backgroundColor: g.color, color: g.fontColor }}
+                        className="px-3 py-2 text-center font-bold uppercase tracking-wider border-r border-white/20 text-[11px]"
+                      >
+                        {g.group}
+                      </th>
+                    );
+                  })}
                   {!isLockedOrApproved && (
-                    <th className="px-2 py-2 bg-slate-700 text-white text-center font-bold text-[11px]">
+                    <th
+                      rowSpan={2}
+                      className="px-2 py-2 bg-slate-700 text-white text-center font-bold text-[11px] align-middle"
+                    >
                       Action
                     </th>
                   )}
                 </tr>
                 <tr className="border-b border-slate-200 bg-white">
-                  {activeColumns.map((col) => {
-                    const bg = getAttColColor(col);
-                    const colWidth = Math.max(80, Number(col.width || 110));
-                    return (
-                      <th
-                        key={col.field_code}
-                        style={{
-                          backgroundColor: `${bg}18`,
-                          color: "#0f172a",
-                          minWidth: `${colWidth}px`,
-                        }}
-                        className="px-2.5 py-2 font-bold border-r border-slate-200 text-xs"
-                      >
-                        {col.label}
-                        {col.required && <span className="text-rose-600 ml-0.5">*</span>}
-                      </th>
-                    );
-                  })}
-                  {!isLockedOrApproved && (
-                    <th className="px-2 py-2 bg-slate-50 border-r border-slate-200 text-center font-bold">
-                      Del
-                    </th>
-                  )}
+                  {activeColumns
+                    .filter((col) => (col.group || "").trim() !== "")
+                    .map((col) => {
+                      const bg = getAttColColor(col);
+                      const colWidth = Math.max(80, Number(col.width || 110));
+                      return (
+                        <th
+                          key={col.field_code}
+                          style={{
+                            backgroundColor: `${bg}18`,
+                            color: "#0f172a",
+                            minWidth: `${colWidth}px`,
+                          }}
+                          className="px-2.5 py-2 font-bold border-r border-slate-200 text-xs"
+                        >
+                          {col.label}
+                          {col.required && <span className="text-rose-600 ml-0.5">*</span>}
+                        </th>
+                      );
+                    })}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1528,8 +1587,9 @@ export default function AttendanceCompany() {
                   paginatedRows.map((row, localIdx) => {
                     const globalIdx = rows.indexOf(row);
                     const displayIdx = (page - 1) * pageSize + localIdx;
+                    const isUnreg = !row.employee_id || row.is_unregistered;
                     return (
-                      <tr key={row._rowKey} className="hover:bg-slate-50/70">
+                      <tr key={row._rowKey} className={isUnreg ? "bg-amber-50/40 hover:bg-amber-50/70" : "hover:bg-slate-50/70"}>
                         {activeColumns.map((col) => {
                           const fc = col.field_code;
                           const ctype = col.column_type || "manual_input";
@@ -1572,7 +1632,17 @@ export default function AttendanceCompany() {
                                 style={stickyStyle}
                                 className={`px-2.5 py-1.5 text-center text-slate-500 border-r border-slate-100 ${stickyCls}`}
                               >
-                                {displayIdx + 1}
+                                <div className="flex items-center justify-center gap-1">
+                                  <span>{displayIdx + 1}</span>
+                                  {isUnreg && (
+                                    <span
+                                      title="Not registered in this company"
+                                      className="px-1.5 py-0.5 text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300 rounded"
+                                    >
+                                      Unreg
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                             );
                           }
@@ -1587,16 +1657,21 @@ export default function AttendanceCompany() {
                             );
                           }
                           if (!isEditable) {
+                            const isEmptyVal = val === "" || val === null || val === undefined;
+                            const showNotFetched = isUnreg && ctype === "employee_master" && isEmptyVal;
                             return (
                               <td
                                 key={fc}
                                 style={stickyStyle}
                                 className={`px-2.5 py-1.5 border-r border-slate-100 ${ctype === "calculated"
                                   ? "text-right font-bold text-slate-900 bg-blue-50/30"
-                                  : "text-slate-700 font-medium"
+                                  : showNotFetched
+                                    ? "text-amber-700 italic text-[11px] bg-amber-50/60"
+                                    : "text-slate-700 font-medium"
                                   } ${stickyCls}`}
+                                title={showNotFetched ? "Could not be fetched — employee not registered in this company" : ""}
                               >
-                                {val === "" || val === null || val === undefined ? "-" : String(val)}
+                                {showNotFetched ? "Not Fetched" : isEmptyVal ? "-" : String(val)}
                               </td>
                             );
                           }
@@ -1712,9 +1787,15 @@ export default function AttendanceCompany() {
                 </button>
               </div>
               {empLookupError && (
-                <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-md flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>{empLookupError}</span>
+                <div className="p-2.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-md flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold">{empLookupError}</div>
+                    <div className="text-[11px] text-amber-700 mt-0.5">
+                      You can still add this person to the sheet — they will be marked as{" "}
+                      <strong>Not Registered</strong> and unfetched fields will be flagged.
+                    </div>
+                  </div>
                 </div>
               )}
               {lookedUpEmp && (
@@ -1735,11 +1816,13 @@ export default function AttendanceCompany() {
                 </button>
                 <button
                   type="button"
-                  disabled={!lookedUpEmp}
+                  disabled={!lookedUpEmp && !empLookupCode.trim()}
                   onClick={handleConfirmAddEmployee}
-                  className="px-4 py-1.5 bg-emerald-600 text-white rounded-md font-semibold disabled:opacity-40 cursor-pointer"
+                  className={`px-4 py-1.5 text-white rounded-md font-semibold disabled:opacity-40 cursor-pointer ${
+                    lookedUpEmp ? "bg-emerald-600 hover:bg-emerald-700" : "bg-amber-600 hover:bg-amber-700"
+                  }`}
                 >
-                  Add to Sheet
+                  {lookedUpEmp ? "Add to Sheet" : "Add Unregistered"}
                 </button>
               </div>
             </div>

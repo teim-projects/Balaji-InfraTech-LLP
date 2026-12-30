@@ -58,6 +58,25 @@ def _build_workbook_base(company_name: str, columns: list[dict], batch_meta: dic
     while col_idx <= len(active_cols):
         col = active_cols[col_idx - 1]
         grp = (col.get("group") or "").strip()
+        if not grp:
+            # Ungrouped column: make Heading Name the main header spanning rows 3 and 4 with Header Background
+            ws.merge_cells(start_row=3, start_column=col_idx, end_row=4, end_column=col_idx)
+            label_val = col.get("label") or normalize_field_code(col, col_idx - 1)
+            bg = _hex_argb(col.get("color"), "475569")
+            fg = _hex_argb(col.get("font_color"), "FFFFFF")
+            fsize = int(col.get("font_size") or 11)
+            align = col.get("text_align") or "center"
+
+            top_cell = ws.cell(row=3, column=col_idx, value=label_val)
+            top_cell.fill = PatternFill(start_color=bg, end_color=bg, fill_type="solid")
+            top_cell.font = Font(name="Calibri", size=fsize, bold=True, color=fg)
+            top_cell.alignment = Alignment(horizontal=align, vertical="center", wrap_text=True)
+            top_cell.border = THIN_BORDER
+            ws.cell(row=4, column=col_idx).border = THIN_BORDER
+            ws.cell(row=4, column=col_idx).fill = PatternFill(start_color=bg, end_color=bg, fill_type="solid")
+            col_idx += 1
+            continue
+
         span_end = col_idx
         while span_end < len(active_cols) and (active_cols[span_end].get("group") or "").strip() == grp:
             span_end += 1
@@ -76,18 +95,20 @@ def _build_workbook_base(company_name: str, columns: list[dict], batch_meta: dic
             ws.cell(row=3, column=c_i).fill = PatternFill(start_color=bg, end_color=bg, fill_type="solid")
         col_idx = span_end + 1
 
-    # Row 4: Column Headers
+    # Row 4: Column Headers (for grouped columns) & Column Widths/Visibility (for all)
     for idx, col in enumerate(active_cols, start=1):
-        cell = ws.cell(row=4, column=idx, value=col.get("label") or normalize_field_code(col, idx - 1))
-        bg = _hex_argb(col.get("color"), "2563EB")
-        fg = _hex_argb(col.get("font_color"), "FFFFFF")
-        fsize = int(col.get("font_size") or 11)
-        align = col.get("text_align") or "center"
+        grp = (col.get("group") or "").strip()
+        if grp:
+            cell = ws.cell(row=4, column=idx, value=col.get("label") or normalize_field_code(col, idx - 1))
+            bg = _hex_argb(col.get("color"), "2563EB")
+            fg = _hex_argb(col.get("font_color"), "FFFFFF")
+            fsize = int(col.get("font_size") or 11)
+            align = col.get("text_align") or "center"
 
-        cell.fill = PatternFill(start_color=bg, end_color=bg, fill_type="solid")
-        cell.font = Font(name="Calibri", size=fsize, bold=True, color=fg)
-        cell.alignment = Alignment(horizontal=align, vertical="center", wrap_text=True)
-        cell.border = THIN_BORDER
+            cell.fill = PatternFill(start_color=bg, end_color=bg, fill_type="solid")
+            cell.font = Font(name="Calibri", size=fsize, bold=True, color=fg)
+            cell.alignment = Alignment(horizontal=align, vertical="center", wrap_text=True)
+            cell.border = THIN_BORDER
 
         col_letter = get_column_letter(idx)
         px_width = int(col.get("width") or 120)

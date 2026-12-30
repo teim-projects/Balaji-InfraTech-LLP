@@ -871,7 +871,22 @@ class CompanyViewSet(viewsets.ModelViewSet):
         except FormulaValidationError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
+        import json
         latest = ComplianceTemplateVersion.objects.filter(company=company).first()
+        if latest:
+            prev_cmp = dict(latest.template_snapshot or {})
+            curr_cmp = dict(validated)
+            prev_cmp.pop("version", None)
+            curr_cmp.pop("version", None)
+            if json.dumps(prev_cmp, sort_keys=True) == json.dumps(curr_cmp, sort_keys=True):
+                validated["version"] = latest.version_number
+                versions = ComplianceTemplateVersion.objects.filter(company=company)[:15]
+                return Response({
+                    "template": validated,
+                    "versions": ComplianceTemplateVersionSerializer(versions, many=True).data,
+                    "unchanged": True,
+                })
+
         next_ver = (latest.version_number + 1) if latest else 1
         validated["version"] = next_ver
         eff_from = validated.get("effective_from") or None
@@ -2171,16 +2186,26 @@ class AttendanceBatchViewSet(viewsets.ModelViewSet):
         except FormulaValidationError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
+        import json
+        latest_ver_obj = (
+            AttendanceTemplateVersion.objects.filter(company=company)
+            .order_by("-version_number")
+            .first()
+        )
+        if latest_ver_obj and json.dumps(latest_ver_obj.columns or [], sort_keys=True) == json.dumps(validated_cols, sort_keys=True):
+            if json.dumps(company.attendance_template or [], sort_keys=True) != json.dumps(validated_cols, sort_keys=True):
+                company.attendance_template = validated_cols
+                company.save(update_fields=["attendance_template"])
+            return Response({
+                "columns": validated_cols,
+                "version": AttendanceTemplateVersionSerializer(latest_ver_obj).data,
+                "unchanged": True,
+            })
+
         company.attendance_template = validated_cols
         company.save(update_fields=["attendance_template"])
 
-        latest_ver = (
-            AttendanceTemplateVersion.objects.filter(company=company)
-            .order_by("-version_number")
-            .values_list("version_number", flat=True)
-            .first()
-            or 0
-        )
+        latest_ver = latest_ver_obj.version_number if latest_ver_obj else 0
         ver_obj = AttendanceTemplateVersion.objects.create(
             company=company,
             version_number=latest_ver + 1,
